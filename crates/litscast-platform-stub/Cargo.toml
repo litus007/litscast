@@ -1,0 +1,19 @@
+[package]
+name = "litscast-platform-stub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Fail-closed placeholder back end for Litscast on systems without a real one: CPU synthetic frames only, no capture, encoding or recording."
+
+[dependencies]
+anyhow = "1.0.104"
+litscast-engine = { path = "../litscast-engine" }
+litscast-protocol = { path = "../litscast-protocol" }
+litscast-surfaces = { path = "../litscast-surfaces" }
+# Pinned like the engine's: only for the `wgpu::Texture` in `Platform`'s
+# signatures (no backend is used here).
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }

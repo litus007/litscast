@@ -1,0 +1,19 @@
+[package]
+name = "litscast-platform-contracts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Isolated native Platform contract workers (development only)."
+
+[dependencies]
+anyhow = "1.0.104"
+serde_json = "1.0.157"
+litscast-engine = { path = "../litscast-engine" }
+litscast-protocol = { path = "../litscast-protocol" }
+litscast-platform-stub = { path = "../litscast-platform-stub" }
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl"] }
+
+[target.'cfg(windows)'.dependencies]
+litscast-platform-windows = { path = "../litscast-platform-windows" }
+wgpu = { version = "=30.0.1", default-features = false, features = ["dx12"] }

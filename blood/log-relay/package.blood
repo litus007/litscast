@@ -1,0 +1,10 @@
+/// Standalone libSystem-only native stderr log relay for Litscast (Blood v0.0.21).
+/// Drop-in replacement for `litscastd --native-log-relay`. Zero external deps.
+Package {
+    name: "litscast_log_relay"
+    version: "0.0.16"
+    entry: "litscast_log_relay.main"
+    ffi: .Some { value: Ffi {
+        symbols: ["open", "fcntl", "read", "write", "close", "fsync", "unlink", "poll", "signal", "getpid"]
+    } }
+}

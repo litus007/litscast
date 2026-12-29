@@ -1,0 +1,732 @@
+name: Windows
+
+# on a branch with scripts/windows-ci.sh, or all three workflows with
+# scripts/ci.sh --full. Packages and installers are in packages.yml.
+on:
+  push:
+    branches: [main, 'ci/windows/**', 'ci/full/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One run at a time per branch. On main a newer push replaces the one that
+  # waits, never the one that runs: the newest main always gets its run, and
+  # frequent merges can't keep cancelling it. A branch's newer candidate
+  # cancels its older run.
+  group: windows-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/ci/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  gate:
+    name: what to run
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      portable: ${{ steps.gate.outputs.portable }}
+      win_build: ${{ steps.gate.outputs.win_build }}
+      win_release: ${{ steps.gate.outputs.win_release }}
+      win_recovery: ${{ steps.gate.outputs.win_recovery }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/ci_gate.py windows
+
+  portable:
+    name: portable (${{ matrix.os }})
+    needs: gate
+    if: needs.gate.outputs.portable != 'skip'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      MODE: ${{ needs.gate.outputs.portable }}
+    steps:
+      - name: Gate mode
+        # Fail closed: a job that runs without a mode from the gate would
+        # skip every step and pass without checking anything.
+        run: |
+          case "$MODE" in
+            full) ;;
+            *) echo "::error::the gate gave this job no valid mode ('$MODE'); not passing without running"; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version --verbose
+          cargo --version
+
+      - name: Format
+        if: env.MODE == 'full'
+        run: cargo fmt --all --check
+
+      # W.0 is the OS-independent foundation, not a runnable Windows recorder.
+      # Native service builds live below; recording qualification needs W.2+.
+      - name: Build portable crates
+        if: env.MODE == 'full'
+        id: build
+        run: cargo build --locked -p litscast-protocol -p litscast-diagnostics -p litscast-obsws -p litscast-mux -p litscast-chat -p litscast-remote
+
+      - name: Clippy portable crates
+        if: env.MODE == 'full'
+        run: cargo clippy --locked --keep-going --all-targets -p litscast-protocol -p litscast-diagnostics -p litscast-obsws -p litscast-mux -p litscast-chat -p litscast-remote -- -D warnings
+
+      - name: Test portable crates
+        if: (!cancelled() && steps.build.outcome == 'success') && (env.MODE == 'full')
+        run: cargo test --locked --no-fail-fast -p litscast-protocol -p litscast-diagnostics -p litscast-obsws -p litscast-mux -p litscast-chat -p litscast-remote
+
+      - name: Protect adjacent release assets (no GitHub calls)
+        run: python scripts/tests/release_assets.py
+
+  win-build:
+    # W.1e: UI/native services compile with explicit platform stubs, not a
+    # Windows capture, recording or shared-GPU-surface claim.
+    # Native runtime checks run on GPU hardware; this is the clean-machine build.
+    # Builds once and uploads the binaries; the qualification jobs below run
+    # in parallel from them (the single job took 70-83 minutes). The engine's
+    # checks and the contracts run beside it, in win-checks.
+    name: Windows build, app tests (windows-latest)
+    needs: gate
+    if: needs.gate.outputs.win_build != 'skip'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      MODE: ${{ needs.gate.outputs.win_build }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      # Qualification artifacts only, never release builds. The private half
+      # stays in the packaging lane's isolated VM-host folder, not GitHub.
+      LITSCAST_WINDOWS_UPDATE_TEST: '1'
+      LITSCAST_WINDOWS_UPDATE_KEY: '8mHwrJ82GhszmY2GnbKhW/qJsDL0XEYReeB5AsIT1Z0='
+      LITSCAST_WINDOWS_APPCAST_URL: 'http://127.0.0.1:17745/appcast-windows-test.xml'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Gate mode
+        # Fail closed: a job that runs without a mode from the gate would
+        # skip every step and pass without checking anything.
+        run: |
+          case "$MODE" in
+            full|warm) ;;
+            *) echo "::error::the gate gave this job no valid mode ('$MODE'); not passing without running"; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version --verbose
+          cargo --version
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        id: cache
+        with:
+          # The key this job always had, spelled out so win-checks can restore it.
+          shared-key: windows-engine-win-build
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Qualification build identity
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          export LITSCAST_WINDOWS_BUILD_VERSION="$version.1"
+          echo "LITSCAST_WINDOWS_BASE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "LITSCAST_WINDOWS_BUILD_VERSION=$LITSCAST_WINDOWS_BUILD_VERSION" >> "$GITHUB_ENV"
+
+      - name: Build native services and test binaries (do not run)
+        if: env.MODE == 'full' || steps.cache.outputs.cache-hit != 'true'
+        run: cargo build --locked --all-targets -p litscast-engine -p litscast-platform-stub -p litscast-platform-windows -p litscast-vcam-dshow -p litscast-ipc -p litscast-discovery -p litscast-client -p litscast-daemon -p litscast-cli -p litscast-platform-contracts -p litscast-browser -p litscast-browser-protocol -p litscast-browser-host
+
+      - name: Build 32-bit DirectShow camera for x86 consumers
+        if: env.MODE == 'full' || steps.cache.outputs.cache-hit != 'true'
+        run: |
+          rustup target add i686-pc-windows-msvc
+          # The DirectShow filter loads inside third-party processes and must
+          # not depend on the app-local VC++ CRT (package.ps1 checks this).
+          CARGO_TARGET_I686_PC_WINDOWS_MSVC_RUSTFLAGS="-Ctarget-feature=+crt-static" \
+            cargo build --locked --target i686-pc-windows-msvc -p litscast-vcam-dshow
+
+      # The same packages as the updater tests below, so Cargo resolves the
+      # same features and `cargo test` reuses this build.
+      - name: Build the app and its test binaries (do not run)
+        if: env.MODE == 'full' || steps.cache.outputs.cache-hit != 'true'
+        id: native_build
+        run: cargo build --locked --all-targets -p litscast-discovery -p litscast-client -p litscast-cli -p litscast-rune
+
+      - name: Check updater clients
+        if: env.MODE == 'full'
+        run: |
+          cargo clippy --locked --all-targets -p litscast-discovery -p litscast-client -p litscast-cli -p litscast-rune -- -D warnings
+          cargo test --locked -p litscast-discovery -p litscast-client -p litscast-cli -p litscast-rune
+
+      - name: The CLI's help speaks Windows
+        if: env.MODE == 'full'
+        shell: pwsh
+        run: |
+          foreach ($args in @(@('permissions','--help'), @('setup','init','--help'), @('stream','key','--help'), @('capacity','--help'))) {
+            $text = & target/debug/litscast.exe @args | Out-String
+          }
+
+      - &cache-dxc
+        name: Cache the pinned DXC archive
+        if: env.MODE == 'full'
+        id: dxc
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/package-tools/dxc_2025_02_20.zip
+          key: windows-dxc-${{ hashFiles('scripts/windows/dxc_2025_02_20.zip.sha256') }}
+
+      - name: Keep the build for the recovery job
+        # After the UI build, even if a check above failed: its binaries stay available.
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' && env.MODE == 'full' }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/bins/first" | Out-Null
+          foreach ($exe in @('litscast.exe', 'litscastd.exe', 'litscast-rune.exe', 'litscast-capture.exe', 'litscast-browser.exe')) { Copy-Item "target/debug/$exe" "$env:RUNNER_TEMP/bins/first/" }
+          ./scripts/windows/stage-dxc.ps1 -Destination "$env:RUNNER_TEMP/bins/first" -ToolsDir "$env:RUNNER_TEMP/package-tools"
+
+      - name: Save the pinned DXC archive (main only)
+        if: ${{ github.ref == 'refs/heads/main' && steps.dxc.outcome == 'success' && steps.dxc.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/package-tools/dxc_2025_02_20.zip
+          key: ${{ steps.dxc.outputs.cache-primary-key }}
+
+      - name: Hand the build to the recovery job
+        # After the UI build, even if a check above failed: its binaries stay available.
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' && env.MODE == 'full' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-debug-bins
+          path: ${{ runner.temp }}/bins
+          if-no-files-found: error
+          retention-days: 1
+
+  win-checks:
+    # The engine and native platform checks and the platform contracts. None
+    # of them makes anything the installer or the qualification jobs use, so
+    # those wait for win-build alone.
+    name: Windows engine checks, contracts (windows-latest)
+    needs: gate
+    # Anything but a known "no" runs, and the first step then refuses it.
+    if: needs.gate.outputs.win_build != 'skip' && needs.gate.outputs.win_build != 'warm'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      MODE: ${{ needs.gate.outputs.win_build }}
+      # Part of the cache key: must equal win-build's.
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      # The rest is as in win-build, so both jobs check the same code.
+      LITSCAST_WINDOWS_UPDATE_TEST: '1'
+      LITSCAST_WINDOWS_UPDATE_KEY: '8mHwrJ82GhszmY2GnbKhW/qJsDL0XEYReeB5AsIT1Z0='
+      LITSCAST_WINDOWS_APPCAST_URL: 'http://127.0.0.1:17745/appcast-windows-test.xml'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Gate mode
+        # Fail closed: a job that runs without a mode from the gate would
+        # skip every step and pass without checking anything.
+        run: |
+          case "$MODE" in
+            full) ;;
+            *) echo "::error::the gate gave this job no valid mode ('$MODE'); not passing without running"; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version --verbose
+          cargo --version
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        id: cache
+        with:
+          # win-build's cache, read only.
+          shared-key: windows-engine-win-build
+          save-if: false
+
+      - name: Qualification build identity
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          export LITSCAST_WINDOWS_BUILD_VERSION="$version.1"
+          echo "LITSCAST_WINDOWS_BASE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "LITSCAST_WINDOWS_BUILD_VERSION=$LITSCAST_WINDOWS_BUILD_VERSION" >> "$GITHUB_ENV"
+
+      - name: Build native services and test binaries (do not run)
+        if: env.MODE == 'full' || steps.cache.outputs.cache-hit != 'true'
+        run: cargo build --locked --all-targets -p litscast-engine -p litscast-platform-stub -p litscast-platform-windows -p litscast-vcam-dshow -p litscast-ipc -p litscast-discovery -p litscast-client -p litscast-daemon -p litscast-cli -p litscast-platform-contracts -p litscast-browser -p litscast-browser-protocol -p litscast-browser-host
+
+      # Browser helper crates (the litscast-platform-windows browser:: tests run
+      # in the full --lib suite below, after FFmpeg is installed).
+      - name: Check browser helper crates
+        if: env.MODE == 'full'
+        timeout-minutes: 20
+        run: |
+          cargo clippy --locked --all-targets -p litscast-browser -p litscast-browser-protocol -p litscast-browser-host -- -D warnings
+          cargo test --locked -p litscast-browser -p litscast-browser-protocol -p litscast-browser-host
+
+      # #157: a final manifest a reader holds open is retried, not lost.
+      - name: Check final recording metadata publication
+        if: env.MODE == 'full'
+        timeout-minutes: 30
+        run: |
+          cargo test --locked -p litscast-engine --lib metadata_finalization
+          cargo test --locked -p litscast-mux --lib recovery::tests
+
+      - name: Check virtual camera crates and Windows platform lints
+        timeout-minutes: 15
+        if: env.MODE == 'full'
+        run: |
+          cargo test --locked -p litscast-vcam-wire -p litscast-vcam-dshow
+          cargo clippy --locked -p litscast-platform-windows -p litscast-vcam-wire -p litscast-vcam-dshow --all-targets -- -D warnings
+
+      - name: Check surfaces, engine idle start and ignored GPU retirement tests
+        if: env.MODE == 'full'
+        run: |
+          cargo test --locked -p litscast-surfaces --lib
+          cargo test --locked -p litscast-engine --lib idle_start_
+          cargo test --locked -p litscast-platform-windows --lib gpu::tests::idle_retirement_counts_native_com_and_actual_mf_inputs -- --ignored --exact
+          cargo test --locked -p litscast-platform-windows --lib sibling_device_retirement -- --ignored --test-threads=1
+
+      - name: Install FFmpeg for the media fixtures
+        if: env.MODE == 'full'
+        timeout-minutes: 10
+        uses: ./.github/actions/windows-ffmpeg
+
+      - name: Qualify real HEVC probe packets with the runner's installed decoders
+        if: env.MODE == 'full'
+        shell: pwsh
+        run: |
+          $ext = Get-AppxPackage -Name '*HEVC*'
+          if ($ext) { $ext | Select-Object Name,Version; $env:LITSCAST_TEST_HAS_HEVC_EXTENSION = '1' } else { 'No HEVC Store extension installed for runner' }
+          cargo test --locked -p litscast-platform-windows --lib hevc_probe_with_installed_decoders -- --ignored --nocapture
+
+      # Run every active litscast-platform-windows unit test (including MF AAC,
+      # browser::, audio, playback, encoder pressure/preflight, NVENC budget,
+      # H.264, writer recovery/rollover, route, devices, native, hotkeys and
+      # media::tests) after FFmpeg is installed so new tests cannot be skipped
+      # by a stale filter list. Serial: shared MF/D3D11 and pressure atomics.
+      - name: Check all Windows platform unit tests
+        if: env.MODE == 'full'
+        timeout-minutes: 30
+        run: cargo test --locked -p litscast-platform-windows --lib -- --test-threads=1
+
+      - name: Check Platform contract harness
+        if: env.MODE == 'full'
+        run: |
+          cargo clippy --locked --all-targets -p litscast-platform-contracts -- -D warnings
+          python -m unittest discover -s scripts -p test_platform_contracts.py
+
+      # Explicit CPU placeholder baseline, NOT native Windows qualification.
+      - name: Clock and pool contracts (stub)
+        if: env.MODE == 'full'
+        run: python scripts/platform-contracts.py --bin target/debug/litscast-platform-contracts.exe --backend stub --suite core --work "$RUNNER_TEMP/platform-contracts"
+
+  win-recovery:
+    # Recordings survive the engine and its process tree being killed.
+    name: Windows recording recovery (windows-latest)
+    needs: [gate, win-build]
+    if: needs.gate.outputs.win_recovery != 'skip'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      MODE: ${{ needs.gate.outputs.win_recovery }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Gate mode
+        # Fail closed: a job that runs without a mode from the gate would
+        # skip every step and pass without checking anything.
+        run: |
+          case "$MODE" in
+            full) ;;
+            *) echo "::error::the gate gave this job no valid mode ('$MODE'); not passing without running"; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: The build's binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-debug-bins
+          path: ${{ runner.temp }}/bins
+
+      - name: Put the first build where the steps expect it
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force target/debug | Out-Null
+          Copy-Item "$env:RUNNER_TEMP/bins/first/*" target/debug/
+
+      - name: Install recording recovery decoder
+        timeout-minutes: 10
+        uses: ./.github/actions/windows-ffmpeg
+
+      - name: List application audio (real capture needs explicit tone fixtures)
+        timeout-minutes: 5
+        run: python scripts/e2e.py --daemon target/debug/litscastd.exe --cli target/debug/litscast.exe --only win_app_audio --only win_audio_exclude --codec h264 --timeout 180 --work "$RUNNER_TEMP/windows-app-audio" --keep-failures --report windows-app-audio.json
+
+      - name: Keep application audio listing and fixture skip evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-app-audio
+          path: windows-app-audio.json
+
+      - name: Reject an encoder open failure and a decoded wrong picture before recording
+        timeout-minutes: 5
+        run: |
+          python scripts/e2e.py --daemon target/debug/litscastd.exe --only win_encoder_preflight --engine-env LITSCAST_TEST_FAIL_NVENC_OPEN=1 --engine-env LITSCAST_TEST_BAD_PROBE_PICTURE=1 --windows-profile 180p30 --codec h264 --timeout 180 --work "$RUNNER_TEMP/windows-preflight" --report windows-preflight.json
+          python -c 'import json; r, = json.load(open("windows-preflight.json"))["scenarios"]; print(r["evidence"]); assert r["status"] == "PASS"'
+
+      - name: Recover recordings and check isolated workspaces (hosted breakaway skip)
+        timeout-minutes: 10
+        run: |
+          python scripts/e2e.py --daemon target/debug/litscastd.exe --cli target/debug/litscast.exe --only win_recovery --only win_isolated --only win_machine_profile --codec h264 --timeout 420 --work "$RUNNER_TEMP/windows-recovery" --keep-failures --report windows-recovery.json
+          # win_isolated and win_machine_profile intentionally skip on hosted runners (no job breakaway).
+          python -c 'import json; rs={s["name"]:s for s in json.load(open("windows-recovery.json"))["scenarios"]}; r=rs.get("win_recovery",{}); assert r.get("status")=="PASS", (r.get("status"), r.get("reason"))'
+
+      - name: Accept the recording encoder when no pixel decoder is installed
+        timeout-minutes: 5
+        run: |
+          python scripts/e2e.py --daemon target/debug/litscastd.exe --only win_preflight_no_decoder --engine-env LITSCAST_TEST_NO_PROBE_DECODER=1 --windows-profile 180p30 --codec h264 --timeout 180 --work "$RUNNER_TEMP/without-decoder" --report without-decoder.json
+          python -c 'import json; r, = json.load(open("without-decoder.json"))["scenarios"]; print(r["evidence"]); assert r["status"] == "PASS"'
+
+      - name: Recover a recording encoder at a same-file IDR
+        timeout-minutes: 10
+        run: |
+          python scripts/e2e.py --daemon target/debug/litscastd.exe --only win_encoder_recovery --engine-env LITSCAST_TEST_RECOVERY_SUITE=1 --codec h264 --timeout 360 --work "$RUNNER_TEMP/encoder-recovery" --keep-failures --report encoder-recovery.json
+          python -c 'import json; r, = json.load(open("encoder-recovery.json"))["scenarios"]; print(r["evidence"]); assert r["status"] == "PASS"'
+
+      - name: Recover only the original pinned window after helper death
+        shell: pwsh
+        run: |
+          python scripts/e2e.py --daemon target/debug/litscastd.exe --only win_capture_recovery --engine-env LITSCAST_TEST_WGC_HELPER=fixture --codec h264 --timeout 180 --work "$RUNNER_TEMP/capture-recovery" --keep-failures --report capture-recovery.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -c 'import json; r, = json.load(open("capture-recovery.json"))["scenarios"]; print(r["evidence"]); assert r["status"] == "PASS"'
+
+      - name: Retire and replace a removed device during a recording-only take
+        shell: pwsh
+        run: |
+          python scripts/e2e.py --daemon target/debug/litscastd.exe --only win_take_device_recovery --engine-env LITSCAST_TEST_TAKE_GPU=remove --engine-env LITSCAST_TEST_WGC_HELPER=fixture --codec h264 --timeout 180 --work "$RUNNER_TEMP/take-gpu" --keep-failures --report take-gpu.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -c 'import json; r, = json.load(open("take-gpu.json"))["scenarios"]; print(r["evidence"]); assert r["status"] == "PASS"'
+
+      - name: Keep the preview and RTMP connection through mid-take GPU removal
+        shell: pwsh
+        run: |
+          python scripts/e2e.py --daemon target/debug/litscastd.exe --only win_live_device_recovery --engine-env LITSCAST_ENABLE_LIVE_GPU_RECOVERY=1 --engine-env LITSCAST_TEST_TAKE_GPU=developer-off --codec h264 --timeout 180 --work "$RUNNER_TEMP/live-gpu" --keep-failures --report live-gpu.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -c 'import json; r, = json.load(open("live-gpu.json"))["scenarios"]; print(r["evidence"]); assert r["status"] == "PASS"'
+
+      - name: Exercise native WGC too when the runner has an unlocked user desktop
+        shell: pwsh
+        run: |
+          $session = (Get-Process -Id $PID).SessionId
+          $skip = if ($session -eq 0) { 'Service session; native WGC requires a user desktop' } else {
+            Add-Type -Path scripts/windows/gui-native.cs
+            try { [GuiNative]::Unlocked() } catch { "No accessible input desktop: $_" }
+          }
+          if ($skip) {
+            @{version=1; scenarios=@(@{name='win_capture_recovery'; status='SKIP'; reason=$skip; evidence=@{producer='native'; session=$session}})} | ConvertTo-Json -Depth 5 | Set-Content capture-native.json
+            Write-Host $skip; exit 0
+          }
+          python scripts/e2e.py --daemon target/debug/litscastd.exe --only win_capture_recovery --engine-env LITSCAST_TEST_WGC_HELPER=native --codec h264 --timeout 180 --work "$RUNNER_TEMP/capture-native" --report capture-native.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -c 'import json; r, = json.load(open("capture-native.json"))["scenarios"]; print(r["evidence"]); assert r["status"] == "PASS"'
+
+      - name: Upload recording recovery evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-recording-recovery
+          path: |
+            windows-recovery.json
+            encoder-recovery.json
+            capture-recovery.json
+            capture-native.json
+            ${{ runner.temp }}/capture-recovery
+            ${{ runner.temp }}/encoder-recovery
+            ${{ runner.temp }}/windows-recovery
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Roll a changed encoder description and recover both movie parts
+        run: |
+          python scripts/e2e.py --daemon target/debug/litscastd.exe --only win_output_rollover --engine-env LITSCAST_TEST_RECOVERY_SUITE=1 --codec h264 --timeout 180 --work "$RUNNER_TEMP/output-rollover" --keep-failures --report output-rollover.json
+          python -c 'import json; r, = json.load(open("output-rollover.json"))["scenarios"]; print(r["evidence"]); assert r["status"] == "PASS"'
+
+      - name: Keep output rollover evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-output-rollover
+          path: |
+            output-rollover.json
+            ${{ runner.temp }}/output-rollover
+          if-no-files-found: warn
+          retention-days: 14
+
+  win-release:
+    # Host-specific recording qualification uses optimized services, not the
+    # debug binaries of the build job; built here in parallel with it.
+    name: Windows release qualification (windows-latest)
+    needs: gate
+    if: needs.gate.outputs.win_release != 'skip'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      MODE: ${{ needs.gate.outputs.win_release }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      # Qualification artifacts only, never release builds. The private half
+      # stays in the packaging lane's isolated VM-host folder, not GitHub.
+      LITSCAST_WINDOWS_UPDATE_TEST: '1'
+      LITSCAST_WINDOWS_UPDATE_KEY: '8mHwrJ82GhszmY2GnbKhW/qJsDL0XEYReeB5AsIT1Z0='
+      LITSCAST_WINDOWS_APPCAST_URL: 'http://127.0.0.1:17745/appcast-windows-test.xml'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Gate mode
+        # Fail closed: a job that runs without a mode from the gate would
+        # skip every step and pass without checking anything.
+        run: |
+          case "$MODE" in
+            full|warm) ;;
+            *) echo "::error::the gate gave this job no valid mode ('$MODE'); not passing without running"; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version --verbose
+          cargo --version
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        id: cache
+        with:
+          key: windows-release
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Qualification build identity
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          export LITSCAST_WINDOWS_BUILD_VERSION="$version.1"
+          echo "LITSCAST_WINDOWS_BASE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "LITSCAST_WINDOWS_BUILD_VERSION=$LITSCAST_WINDOWS_BUILD_VERSION" >> "$GITHUB_ENV"
+
+      # Host-specific recording qualification uses optimized services, not the debug
+      # binaries used for recovery/contract checks above.
+      - name: Build recording qualification services
+        if: env.MODE == 'full' || steps.cache.outputs.cache-hit != 'true'
+        run: cargo build --release --locked -j 2 -p litscast-daemon -p litscast-cli -p litscast-platform-windows -p litscast-browser --features litscast-daemon/vcam-diagnostics --bins --example monitor-loopback --example vcam-reader
+
+      - name: Install recording recovery decoder
+        if: env.MODE == 'full'
+        timeout-minutes: 10
+        uses: ./.github/actions/windows-ffmpeg
+
+      - *cache-dxc
+
+      # Hosted WARP checks compiler selection and exact program pictures, not
+      # five-output capacity. Keep win_record and win_scenes strict for hardware.
+      - name: Verify the packaged FXC path records an exact program cut
+        if: env.MODE == 'full'
+        shell: pwsh
+        run: |
+          ./scripts/windows/stage-dxc.ps1 -Destination target/release -ToolsDir "$env:RUNNER_TEMP/package-tools"
+          python scripts/e2e.py --daemon target/release/litscastd.exe --cli target/release/litscast.exe --only win_program_cut --codec h264 --windows-profile 180p30 --work "$env:RUNNER_TEMP/windows-dxc" --keep --report windows-dxc.json
+          $code = $LASTEXITCODE
+          $report = Get-Content -Raw windows-dxc.json | ConvertFrom-Json
+          $log = @(Get-ChildItem -Path "$($report.work)/win_program_cut/d.logs/*.jsonl" | Select-String -SimpleMatch 'DX12 shader compiler:')
+          $log | ForEach-Object { Write-Host $_.Line }
+          if ($log.Count -ne 1 -or $log[0].Line -notlike '*DX12 shader compiler: FXC (default)*') { throw 'win_program_cut did not stay on FXC during warm-up' }
+          if ($code -ne 0 -or $report.totals.PASS -ne 1) { throw 'Strict program cut failed; see scenario result above' }
+          $proof = $report.scenarios[0].evidence
+          $writer = $proof.drops.psobject.Properties.Value
+          Write-Host "Verified $($proof.oracle[0].checks)/$($writer.slots) exact picture IDs; cut to bars2 at slot $($proof.cut_slot); drops=$($writer.dropped), repeats=$($writer.repeated), audio dropouts=$($writer.audio_dropouts)."
+
+      - name: Keep compiler oracle evidence
+        if: ${{ failure() && env.MODE == 'full' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-compiler-oracle
+          path: |
+            windows-dxc.json
+            ${{ runner.temp }}/windows-dxc/run-*/*/sheets/*.png
+          retention-days: 7
+
+      - name: Qualify headless profiles and protect recording by pausing previews
+        if: env.MODE == 'full'
+        timeout-minutes: 9
+        run: |
+          python scripts/e2e.py --hosted --daemon target/release/litscastd.exe --cli target/release/litscast.exe --only win_preview_recording --codec h264 --timeout 420 --work "$RUNNER_TEMP/windows-preview" --keep --report windows-preview.json
+          python -c 'import json; r, = json.load(open("windows-preview.json"))["scenarios"]; assert r["name"] == "win_preview_recording" and r["status"] == "PASS", (r["name"], r["status"], r.get("reason"))'
+
+      - name: Check per-output GPU scaling, dimensions and decoded colors
+        if: env.MODE == 'full'
+        timeout-minutes: 4
+        run: |
+          python scripts/e2e.py --daemon target/release/litscastd.exe --only win_output_scale --windows-profile 180p30 --codec h264 --work "$RUNNER_TEMP/windows-scale" --report windows-scale.json
+          python -c 'import json; r, = json.load(open("windows-scale.json"))["scenarios"]; assert r["name"] == "win_output_scale" and r["status"] == "PASS", (r["name"], r["status"], r.get("reason"))'
+
+      # A page through litscast-browser.exe (WebView2 on this runner's
+      # console session, software rendering): frame codes advance in the ISO
+      # and program, alpha blends over the layer beneath, the page's tone is
+      # in both files, zero writer drops.
+      - name: Record a browser source
+        if: env.MODE == 'full'
+        timeout-minutes: 10
+        run: |
+          python scripts/e2e.py --daemon target/release/litscastd.exe --cli target/release/litscast.exe --only win_browser,browser_audio_gap,chat --windows-profile 180p30 --codec h264 --timeout 300 --work "$RUNNER_TEMP/windows-browser" --keep-failures --report windows-browser.json
+          # A skipped scenario would pass silently: it must have run.
+          python - <<'PY'
+          import json
+          results = {s["name"]: s for s in json.load(open("windows-browser.json"))["scenarios"]}
+          for name in ("win_browser", "browser_audio_gap", "chat"):
+              scenario = results.get(name)
+              assert scenario and scenario["status"] == "PASS", f"{name} did not pass: {scenario and (scenario['status'], scenario.get('reason'))}"
+          print("browser:", {k: results["win_browser"]["evidence"][k] for k in ("first_picture_s", "web_codes", "program_codes", "alpha", "tone_windows", "audio_dropouts", "writer_drops", "unique_share_required")})
+          print("browser_audio_gap:", {k: results["browser_audio_gap"]["evidence"][k] for k in ("live_dropouts", "stopped_dropouts", "manifest_dropouts", "av_sync")})
+          PY
+
+      - name: Keep browser source evidence
+        if: (!cancelled()) && (env.MODE == 'full')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-browser
+          path: |
+            windows-browser.json
+            ${{ runner.temp }}/windows-browser
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Two camera pipe readers during live and held recording
+        if: env.MODE == 'full'
+        timeout-minutes: 4
+        run: |
+          python scripts/e2e.py --daemon target/release/litscastd.exe --only win_vcam_publisher --windows-profile 180p30 --codec h264 --timeout 180 --work "$RUNNER_TEMP/windows-vcam" --report windows-vcam.json
+          python -c 'import json; r, = json.load(open("windows-vcam.json"))["scenarios"]; assert r["name"] == "win_vcam_publisher" and r["status"] == "PASS", (r["name"], r["status"], r.get("reason"))'
+
+      - name: Monitoring startup preserves recording audio (no-device skip on hosted Windows)
+        if: env.MODE == 'full'
+        timeout-minutes: 5
+        run: python scripts/e2e.py --daemon target/release/litscastd.exe --cli target/release/litscast.exe --only win_monitor --codec h264 --timeout 180 --work "$RUNNER_TEMP/windows-monitor" --keep --report windows-monitor.json
+
+      # Strict (zero drops) at the hosted no-GPU reference canvas, 320x180p30.
+      - name: Media file source (looping MP4 beside the test pattern)
+        if: env.MODE == 'full'
+        timeout-minutes: 8
+        run: |
+          python scripts/e2e.py --daemon target/release/litscastd.exe --cli target/release/litscast.exe --only win_media --windows-profile 180p30 --codec h264 --timeout 300 --work "$RUNNER_TEMP/windows-media" --keep-failures --report windows-media.json
+          python -c 'import json; r, = json.load(open("windows-media.json"))["scenarios"]; assert r["name"] == "win_media" and r["status"] == "PASS", (r["name"], r["status"], r.get("reason"))'
+
+      # #157: readers that block final manifest publication, at 320x180p30.
+      - name: Recording metadata held open by a reader (split and final take)
+        if: env.MODE == 'full'
+        timeout-minutes: 5
+        run: |
+          python scripts/e2e.py --daemon target/release/litscastd.exe --cli target/release/litscast.exe --only win_metadata --windows-profile 180p30 --codec h264 --timeout 240 --work "$RUNNER_TEMP/windows-metadata" --keep-failures --report windows-metadata.json
+          python -c 'import json; r, = json.load(open("windows-metadata.json"))["scenarios"]; assert r["name"] == "win_metadata" and r["status"] == "PASS", (r["name"], r["status"], r.get("reason"))'
+
+      - name: Keep metadata publication evidence
+        if: (!cancelled()) && (env.MODE == 'full')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-metadata
+          path: |
+            windows-metadata.json
+            ${{ runner.temp }}/windows-metadata
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Keep media source evidence
+        if: (!cancelled()) && (env.MODE == 'full')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-media
+          path: |
+            windows-media.json
+            ${{ runner.temp }}/windows-media
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Keep monitoring hardware qualification binaries
+        if: env.MODE == 'full'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-monitor-binaries
+          path: |
+            target/release/litscastd.exe
+            target/release/litscast.exe
+            target/release/dxcompiler.dll
+            target/release/dxil.dll
+            target/release/DXC-LICENSE-LLVM.txt
+            target/release/examples/monitor-loopback.exe
+          retention-days: 7
+
+      - name: Keep monitoring evidence
+        if: (!cancelled()) && (env.MODE == 'full')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-monitoring
+          path: |
+            windows-monitor.json
+            ${{ runner.temp }}/windows-monitor
+          retention-days: 14
+
+      - name: Keep preview recording evidence
+        if: (!cancelled()) && (env.MODE == 'full')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-preview-recording
+          path: |
+            windows-preview.json
+            ${{ runner.temp }}/windows-preview
+          if-no-files-found: warn
+          retention-days: 14

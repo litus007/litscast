@@ -1,0 +1,1 @@
+export function mounted() { document.dispatchEvent(new Event('litscast:ready')); }

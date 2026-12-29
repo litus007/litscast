@@ -1,0 +1,260 @@
+name: CI
+
+on:
+  push:
+    # main, after a merge (scripts/gate.sh is what runs before one). A lane can
+    # opt in early with ci.sh --full.
+    branches: [main, 'ci/full/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One run at a time per branch. On main a newer push replaces the one that
+  # waits, never the one that runs: the newest main always gets its run, and
+  # frequent merges can't keep cancelling it. A pull request's or a branch's
+  # newer push cancels its older run.
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/ci/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # Decides which jobs this change needs (.github/scripts/ci_gate.py): by
+  # the paths that changed, and not at all when the same tree already
+  # passed CI, Engine E2E and Windows. Its summary says why each job runs.
+  gate:
+    name: what to run
+    # Our own pull requests are tested by scripts/gate.sh before they merge.
+    # Forks' code never runs on our machines: it is checked here.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      portable: ${{ steps.gate.outputs.portable }}
+      report_worker: ${{ steps.gate.outputs.report_worker }}
+      check: ${{ steps.gate.outputs.check }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 2 }}
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/ci_gate.py ci
+
+  # Format, scans and the portable crates, on ubuntu.
+  portable:
+    name: fmt, scans, portable crates (ubuntu)
+    needs: gate
+    if: needs.gate.outputs.portable != 'skip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MODE: ${{ needs.gate.outputs.portable }}
+    steps:
+      - name: Gate mode
+        # Fail closed: a job that runs without a mode from the gate would
+        # skip every step and pass without checking anything.
+        run: |
+          case "$MODE" in
+            full) ;;
+            *) echo "::error::the gate gave this job no valid mode ('$MODE'); not passing without running"; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Format
+        if: env.MODE == 'full'
+        run: cargo fmt --all --check
+
+      - name: PR description checks (unit tests)
+        if: env.MODE == 'full'
+        run: python3 .github/scripts/pr_checks_test.py
+
+      - name: Merge train (isolated Git and fake GitHub)
+        if: env.MODE == 'full'
+        run: python3 scripts/tests/train_sim.py
+
+      - name: Third-party notices up to date
+        if: env.MODE == 'full'
+        run: scripts/third-party-notices.sh --check
+
+      - name: Clippy portable crates
+        if: env.MODE == 'full'
+        run: cargo clippy --locked --all-targets -p litscast-chat -p litscast-ipc -p litscast-mux -p litscast-obsws -p litscast-remote -- -D warnings
+
+      - name: Test portable crates
+        if: env.MODE == 'full'
+        run: cargo test --locked -p litscast-chat -p litscast-ipc -p litscast-mux -p litscast-obsws -p litscast-remote
+
+  report-worker:
+    name: report-worker (ubuntu)
+    needs: gate
+    if: needs.gate.outputs.report_worker != 'skip'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      MODE: ${{ needs.gate.outputs.report_worker }}
+    steps:
+      - name: Gate mode
+        run: |
+          case "$MODE" in
+            full) ;;
+            *) echo "::error::the gate gave this job no valid mode ('$MODE'); not passing without running"; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: services/report-worker/package-lock.json
+
+      - name: Typecheck and test report-worker
+        working-directory: services/report-worker
+        run: |
+          npm ci
+          npm run check
+          npm test
+
+  clippy:
+    name: clippy, contracts, references (Windows x64)
+    needs: gate
+    if: needs.gate.outputs.check != 'skip' && needs.gate.outputs.check != 'warm'
+    # GitHub-hosted only: pull requests from forks must never run on our own
+    # machines, so no self-hosted runners here.
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      # full; docs (reference docs only).
+      MODE: ${{ needs.gate.outputs.check }}
+    steps:
+      - name: Gate mode
+        # Fail closed: a job that runs without a mode from the gate would
+        # skip every step and pass without checking anything.
+        run: |
+          case "$MODE" in
+            full|docs) ;;
+            *) echo "::error::the gate gave this job no valid mode ('$MODE'); not passing without running"; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          # The `test` job's, read only: it holds the crates both build.
+          shared-key: check
+          save-if: false
+
+      - name: Clippy
+        if: env.MODE == 'full'
+        # The portable job lints and tests the excluded crates on ubuntu;
+        # litscast-mux has Apple-specific file handling so it runs here too.
+        run: cargo clippy --locked --workspace --all-targets --exclude litscast-ipc --exclude litscast-obsws --exclude litscast-remote -- -D warnings
+
+      - name: Platform clock and pool contracts
+        if: env.MODE == 'full'
+        run: |
+          cargo clippy --locked --all-targets -p litscast-platform-contracts -- -D warnings
+          cargo build --locked -p litscast-platform-contracts
+          python3 -m unittest discover -s scripts -p test_platform_contracts.py
+          python3 scripts/platform-contracts.py --bin target/debug/litscast-platform-contracts --backend native --suite core --work "$RUNNER_TEMP/platform-contracts"
+
+      - name: CLI, setup and MCP references up to date
+        if: env.MODE == 'full' || env.MODE == 'docs'
+        run: |
+          cargo build --locked -p litscast-cli
+          python3 scripts/reference-docs.py target/debug/litscast --check
+
+  test:
+    name: tests (Windows x64)
+    needs: gate
+    if: needs.gate.outputs.check != 'skip' && needs.gate.outputs.check != 'docs'
+    # GitHub-hosted only: pull requests from forks must never run on our own
+    # machines, so no self-hosted runners here.
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      # full; warm (main: build only on a cache miss).
+      MODE: ${{ needs.gate.outputs.check }}
+    steps:
+      - name: Gate mode
+        # Fail closed: a job that runs without a mode from the gate would
+        # skip every step and pass without checking anything.
+        run: |
+          case "$MODE" in
+            full|warm) ;;
+            *) echo "::error::the gate gave this job no valid mode ('$MODE'); not passing without running"; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Cargo cache
+        id: cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: check
+          # Only main writes the cache; pull requests read it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Test
+        if: env.MODE == 'full' || (env.MODE == 'warm' && steps.cache.outputs.cache-hit != 'true')
+        run: cargo test --locked --workspace --exclude litscast-ipc --exclude litscast-obsws --exclude litscast-remote ${{ env.MODE == 'warm' && '--no-run' || '' }}
+
+  check:
+    # One verdict for the two jobs above. A job that failed, was skipped or
+    # timed out is no pass, and removing or renaming one makes this workflow
+    # invalid, so CI can't pass: a missing job never counts as green.
+    name: clippy, test (Windows x64)
+    needs: [gate, clippy, test]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.check != 'skip' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Both jobs passed
+        env:
+          MODE: ${{ needs.gate.outputs.check }}
+          CLIPPY: ${{ needs.clippy.result }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          echo "mode $MODE, clippy $CLIPPY, test $TEST"
+          case "$MODE:$CLIPPY:$TEST" in
+            full:success:success|docs:success:skipped|warm:skipped:success) ;;
+            *) echo "::error::clippy and tests didn't both pass"; exit 1 ;;
+          esac

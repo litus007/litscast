@@ -1,0 +1,9 @@
+/// `litscast-flac`: standalone streaming FLAC encode/decode/verify and ISOBMFF
+/// `fLaC`+`dfLa` MP4 mux/check CLI wrapping Blood's `pkg/flac` (zero FFI).
+Package {
+    name: "litscast_flac"
+    src: "."
+    entry: "litscast_flac.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "flac" }]
+}

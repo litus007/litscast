@@ -1,0 +1,7 @@
+.blood/
+out/
+litscast-mcp
+*.o
+*.dSYM/
+__pycache__/
+*.pyc

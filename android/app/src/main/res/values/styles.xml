@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="LitscastTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/litscast_panel</item>
+        <item name="android:colorBackground">@color/litscast_panel</item>
+        <item name="android:colorAccent">@color/litscast_accent</item>
+        <item name="android:colorPrimary">@color/litscast_accent</item>
+        <item name="android:colorPrimaryDark">@color/litscast_stage</item>
+        <item name="android:statusBarColor">@color/litscast_stage</item>
+        <item name="android:navigationBarColor">@color/litscast_stage</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

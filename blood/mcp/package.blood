@@ -1,0 +1,6 @@
+/// Standalone libSystem-only sync-stdio MCP server for Litscast (Blood v0.0.21).
+/// Zero external dependencies and zero custom FFI; uses only Blood `std`.
+Package {
+    name: "litscast_mcp"
+    entry: "litscast_mcp.main"
+}

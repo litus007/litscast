@@ -1,0 +1,406 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Existing version tag (X.Y.Z or vX.Y.Z); must match Cargo.toml'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Serialize tag pushes and manual reruns together; never interrupt signing.
+concurrency:
+  group: litscast-release
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: github.repository == 'anomalyco/litscast' && (github.event_name == 'push' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
+      version: ${{ steps.version.outputs.version }}
+      proceed: ${{ steps.version.outputs.proceed }}
+    steps:
+      - name: Validate the version, its tag and its release state
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.sha }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, re, subprocess, sys, tomllib
+          value = os.environ['REF_NAME'] if os.environ['EVENT'] == 'push' else os.environ['INPUT_VERSION']
+          if not re.fullmatch(r'v?[0-9]+\.[0-9]+\.[0-9]+', value):
+              sys.exit('version must be X.Y.Z or vX.Y.Z')
+          version = value.removeprefix('v')
+          tag = f'v{version}'
+          repo = os.environ['REPO']
+          def api(path):
+              result = subprocess.run(['gh', 'api', f'repos/{repo}/{path}'], capture_output=True, text=True, timeout=60)
+              if result.returncode == 0:
+                  return 200, json.loads(result.stdout)
+              try:
+                  status = int(json.loads(result.stdout)['status'])
+              except (ValueError, KeyError, TypeError):
+                  sys.exit(f'GitHub API call failed for {path}: {result.stderr.strip()}')
+              return status, None
+          status, _ = api(f'git/ref/tags/{tag}')
+          if status == 404:
+              sys.exit(f'{tag} does not exist in {repo}; push the tag from the public snapshot checkout first')
+          if status != 200:
+              sys.exit(f'could not resolve {tag} (HTTP {status})')
+          status, commit = api(f'commits/refs/tags/{tag}')
+          if status != 200 or not re.fullmatch(r'[0-9a-f]{40}', commit.get('sha', '')):
+              sys.exit(f'could not resolve the commit at {tag}')
+          sha = commit['sha']
+          if os.environ['EVENT'] == 'push' and sha != os.environ['EVENT_SHA']:
+              sys.exit(f'{tag} moved to {sha[:12]} (push triggered on {os.environ["EVENT_SHA"][:12]})')
+          # Only commits already on main may be built or signed as a release.
+          status, main_commit = api('commits/refs/heads/main')
+          if status != 200 or not re.fullmatch(r'[0-9a-f]{40}', main_commit.get('sha', '')):
+              sys.exit('could not resolve refs/heads/main')
+          main_sha = main_commit['sha']
+          status, cmp = api(f'compare/{main_sha}...{sha}')
+          if status != 200:
+              sys.exit(f'could not compare {tag} ({sha[:12]}) against main ({main_sha[:12]}) (HTTP {status})')
+          if cmp.get('status') not in ('identical', 'behind') or cmp.get('ahead_by') != 0:
+              sys.exit(f'{tag} ({sha[:12]}) is not an ancestor of main ({main_sha[:12]}): '
+                       f'status={cmp.get("status")}, ahead_by={cmp.get("ahead_by")}')
+          # Read manifests and notes at the pinned commit SHA, not the mutable tag.
+          status, cargo = api(f'contents/Cargo.toml?ref={sha}')
+          if status != 200:
+              sys.exit(f'could not read Cargo.toml at {tag} (HTTP {status})')
+          try:
+              crate = tomllib.loads(base64.b64decode(cargo['content']).decode())['workspace']['package']['version']
+          except (tomllib.TOMLDecodeError, KeyError, TypeError, UnicodeDecodeError):
+              sys.exit(f'Cargo.toml at {tag} has no [workspace.package] version')
+          if crate != version:
+              sys.exit(f'{tag} does not match workspace.package.version {crate} at that tag')
+          # This endpoint lists published releases only; drafts stay the
+          # finalizer's business, which reuses a matching draft.
+          status, release = api(f'releases/tags/{tag}')
+          if status not in (200, 404):
+              sys.exit(f'could not read the release state of {tag} (HTTP {status})')
+          proceed = status == 404
+          # The release notes (#106): docs/releases/X.Y.Z.md at the tag is
+          # what the update window and the GitHub release show. Same rules
+          # as release_notes() in scripts/release-finalize.py.
+          if proceed:
+              notes_path = f'docs/releases/{version}.md'
+              status, notes = api(f'contents/{notes_path}?ref={sha}')
+              if status == 404:
+                  sys.exit(f'{notes_path} is missing at {tag}: write the release notes, commit them and tag again (docs/releasing.md, "Cut a release")')
+              if status != 200:
+                  sys.exit(f'could not read {notes_path} at {tag} (HTTP {status})')
+              try:
+                  text = base64.b64decode(notes['content']).decode().strip()
+              except (KeyError, TypeError, ValueError):
+                  sys.exit(f'{notes_path} at {tag} is not a UTF-8 file')
+              if not text:
+                  sys.exit(f'{notes_path} is empty at {tag}: write the release notes before tagging')
+              if '**Full Changelog**' in text:
+                  sys.exit(f'{notes_path}: leave out the **Full Changelog** line; the GitHub release adds it')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write(f'commit={commit["sha"]}\n')
+              out.write(f'tag={tag}\nversion={version}\nproceed={str(proceed).lower()}\n')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              if proceed:
+                  out.write(f'## {tag}\n\nNot published yet (`{sha[:12]}`, ancestor of `main`); unsigned builds run now and the release job signs after approval.\n')
+              else:
+                  out.write(f'## {tag}\n\nAlready published: {release["html_url"]}\n\nNothing to build or draft; a published release is never changed.\n')
+          if not proceed:
+              print(f'::notice::{tag} is already published; nothing to build or draft')
+          PY
+
+  windows-package:
+    needs: preflight
+    if: needs.preflight.outputs.proceed == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      LITSCAST_APP_TARGET: litscast-rune
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      TAG: ${{ needs.preflight.outputs.tag }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
+
+      - name: Check release source, version and clean updater environment
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ needs.preflight.outputs.commit }}"
+          python - <<'PY'
+          import os, sys, tomllib
+          with open('Cargo.toml', 'rb') as file:
+              version = tomllib.load(file)['workspace']['package']['version']
+          if version != os.environ['VERSION']:
+              sys.exit('tag/input version does not match workspace.package.version')
+          forbidden = [k for k in ('LITSCAST_WINDOWS_UPDATE_TEST', 'LITSCAST_WINDOWS_UPDATE_KEY',
+                                   'LITSCAST_WINDOWS_APPCAST_URL', 'LITSCAST_WINDOWS_BUILD_VERSION')
+                       if os.environ.get(k)]
+          if forbidden:
+              sys.exit(f'production Windows release must not set test updater overrides: {forbidden}')
+          PY
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version --verbose
+          cargo --version
+
+      # One command:
+      # 133 crates twice. No job cap: if the 16 GB runner ever runs
+      # out of memory (the step prints its peak), add `-j 3`.
+      - name: Build release app, engine, CLI, capture and browser helpers
+        shell: pwsh
+        run: |
+          $peak = [hashtable]::Synchronized(@{ Used = 0.0; Commit = 0.0; Limit = 0.0; Rustc = 0.0 })
+          $sampler = Start-ThreadJob {
+            $peak = $using:peak
+            while ($true) {
+              $os = Get-CimInstance Win32_OperatingSystem # sizes in KB
+              $peak.Used = [Math]::Max($peak.Used, ($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / 1MB)
+              $peak.Commit = [Math]::Max($peak.Commit, ($os.TotalVirtualMemorySize - $os.FreeVirtualMemory) / 1MB)
+              $peak.Limit = $os.TotalVirtualMemorySize / 1MB
+              $rustc = Get-Process rustc -ErrorAction SilentlyContinue | Measure-Object PeakWorkingSet64 -Maximum
+              $peak.Rustc = [Math]::Max($peak.Rustc, $rustc.Maximum / 1GB)
+              Start-Sleep -Seconds 2
+            }
+          }
+          try {
+            cargo build --release --locked --timings -p "$env:LITSCAST_APP_TARGET" -p litscast-daemon -p litscast-cli -p litscast-platform-windows -p litscast-browser --bins
+          } finally {
+            Remove-Job $sampler -Force
+            Write-Host ('Peak memory during the build: {0:n1} GiB RAM in use, {1:n1} of {2:n1} GiB committed, largest rustc {3:n1} GiB' -f $peak.Used, $peak.Commit, $peak.Limit, $peak.Rustc)
+          }
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed: $LASTEXITCODE" }
+
+      # Diagnostics, never a release file: attach-packages downloads only
+      # litscast-windows-x64, by name.
+      - name: Keep the build timing report
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-build-timings
+          path: target/cargo-timings
+          retention-days: 7
+
+      - name: Cache the pinned DXC archive
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/package-tools/dxc_2025_02_20.zip
+          key: windows-dxc-${{ hashFiles('scripts/windows/dxc_2025_02_20.zip.sha256') }}
+
+      - name: Package unsigned release installer
+        # Includes the pinned, security-patched WinSparkle source build.
+        # Optional DirectShow/MF virtual camera DLLs remain omitted until #121.
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -property installationPath
+          $redist = Get-ChildItem "$vs\VC\Redist\MSVC" -Directory | Where-Object Name -Match '^\d+\.\d+\.\d+$' | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          $crt = Get-ChildItem "$($redist.FullName)\x64" -Directory -Filter 'Microsoft.VC*.CRT' | Select-Object -First 1
+          if (-not $crt) { throw 'x64 app-local Visual C++ CRT not found' }
+          ./scripts/windows/package.ps1 -BinDir target/release -OutputDir "$env:RUNNER_TEMP/windows-package" -ToolsDir "$env:RUNNER_TEMP/package-tools" -CrtDir $crt.FullName -Version $env:VERSION
+
+      - name: Verify production updater identity, omitted vcam DLLs and checksum
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          $pkgDir = "$env:RUNNER_TEMP/windows-package"
+          $meta = Get-Content -Raw -LiteralPath "$pkgDir/payload/package.json" | ConvertFrom-Json
+          $keyLines = @(Get-Content 'scripts/sparkle/public-ed-key.txt' | Where-Object { $_.Trim() -and -not $_.TrimStart().StartsWith('#') })
+          if ($keyLines.Count -ne 1) { throw "Expected one public key in scripts/sparkle/public-ed-key.txt, found $($keyLines.Count)" }
+          $expectedKey = $keyLines[0].Trim()
+          if ($meta.version -cne $env:VERSION) { throw "Package version $($meta.version) != $($env:VERSION)" }
+          if ($meta.app_target -cne $env:LITSCAST_APP_TARGET) { throw "Unexpected app_target: $($meta.app_target) != $($env:LITSCAST_APP_TARGET)" }
+          if ($meta.architecture -cne 'x64') { throw "Unexpected architecture: $($meta.architecture)" }
+          if ($meta.signed -ne $false) { throw 'Expected unsigned release metadata until Authenticode (#121) is wired' }
+          if ($meta.updater.test_only -ne $false) { throw 'Production release installer must not be marked test_only' }
+          if ($meta.updater.version -cne $env:VERSION -or $meta.updater.build_version -cne $env:VERSION) {
+            throw "Updater version mismatch: version=$($meta.updater.version) build=$($meta.updater.build_version)"
+          }
+          if ($meta.updater.public_key -cne $expectedKey) { throw 'Embedded update public key does not match scripts/sparkle/public-ed-key.txt' }
+          if ($meta.updater.feed_url -cne 'https://github.com/anomalyco/litscast/releases/latest/download/appcast-windows.xml') {
+            throw "Unexpected production update feed URL: $($meta.updater.feed_url)"
+          }
+          $vcamDlls = @(Get-ChildItem -LiteralPath "$pkgDir/payload" -Filter 'litscast-camera-*.dll')
+          if ($vcamDlls.Count -ne 0) { throw "Unsigned release must omit virtual camera DLLs: $($vcamDlls.Name -join ', ')" }
+          $name = "Litscast-$($env:VERSION)-windows-x64-setup.exe"
+          $setup = Join-Path $pkgDir $name
+          $shaFile = "$setup.sha256"
+          if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "Missing installer: $setup" }
+          if (-not (Test-Path -LiteralPath $shaFile -PathType Leaf)) { throw "Missing checksum: $shaFile" }
+          $actual = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          $recorded = (Get-Content -Raw -LiteralPath $shaFile).Trim()
+          if ($recorded -cne "$actual  $name") { throw "Checksum mismatch: $recorded != $actual  $name" }
+          Write-Host "Verified unsigned release installer $name ($((Get-Item -LiteralPath $setup).Length) bytes, sha256=$actual)"
+
+      - name: Install and uninstall without deleting user files
+        id: lifecycle
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = "$env:RUNNER_TEMP/windows-package/Litscast-$($env:VERSION)-windows-x64-setup.exe"
+          $install = "$env:LOCALAPPDATA\Programs\Litscast"
+          $process = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Install failed: $($process.ExitCode)" }
+          foreach ($dll in 'dxcompiler.dll', 'dxil.dll') {
+            if (-not (Test-Path -LiteralPath (Join-Path $install $dll) -PathType Leaf)) {
+              throw "Installer did not place $dll beside litscastd.exe"
+            }
+          }
+          if (@(Get-ChildItem -LiteralPath $install -Filter 'litscast-camera-*.dll').Count -ne 0) {
+            throw 'Unsigned installer placed virtual camera DLLs in install directory'
+          }
+          & "$install\litscast.exe" --help
+          if ($LASTEXITCODE -ne 0) { throw 'Installed CLI did not load' }
+          $env:LITSCAST_CALIBRATION = 'off'
+          $daemon = Start-Process "$install\litscastd.exe" -PassThru -NoNewWindow -RedirectStandardOutput "$env:RUNNER_TEMP/installed-litscastd.out" -RedirectStandardError "$env:RUNNER_TEMP/installed-litscastd.err"
+          $null = $daemon.Handle
+          $deadline = (Get-Date).AddSeconds(60)
+          do {
+            Start-Sleep -Milliseconds 250
+            $status = & "$install\litscast.exe" status --json | ConvertFrom-Json
+          } until ($status.daemon.pid -eq $daemon.Id -or $daemon.HasExited -or (Get-Date) -gt $deadline)
+          if ($status.daemon.pid -ne $daemon.Id) { throw 'The installed daemon did not start' }
+          & "$install\litscast.exe" get --json | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Installed CLI could not reach its daemon' }
+          New-Item -ItemType Directory -Force "$install\recordings", "$env:LOCALAPPDATA\Litscast" | Out-Null
+          'keep recording' | Set-Content "$install\recordings\keep.mp4"
+          'keep settings' | Set-Content "$env:LOCALAPPDATA\Litscast\packaging-sentinel"
+          $log = "$env:RUNNER_TEMP\litscast-uninstall.log"
+          $process = Start-Process "$install\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="{0}"' -f $log) -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Uninstall failed: $($process.ExitCode)" }
+          if (-not $daemon.WaitForExit(5000)) { throw 'Uninstall did not stop the installed daemon' }
+          $daemon.Dispose()
+          if (Test-Path "$install\litscast.exe") { throw 'Executable remains after uninstall' }
+          if ((Get-Content "$install\recordings\keep.mp4") -ne 'keep recording') { throw 'Recording removed or changed' }
+          if ((Get-Content "$env:LOCALAPPDATA\Litscast\packaging-sentinel") -ne 'keep settings') { throw 'Settings removed or changed' }
+
+      - name: Keep uninstall diagnostics
+        if: failure() && steps.lifecycle.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-release-uninstall-log
+          path: |
+            ${{ runner.temp }}/litscast-uninstall.log
+            ${{ runner.temp }}/installed-litscastd.err
+          retention-days: 7
+
+      - name: Stage release installer and checksum
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = "$env:RUNNER_TEMP/windows-release-assets"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          $name = "Litscast-$($env:VERSION)-windows-x64-setup.exe"
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/windows-package/$name" -Destination $stage
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/windows-package/$name.sha256" -Destination $stage
+
+      - name: Upload unsigned Windows release installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: litscast-windows-x64
+          path: ${{ runner.temp }}/windows-release-assets
+          if-no-files-found: error
+          retention-days: 7
+
+  attach-packages:
+    needs: [preflight, windows-package]
+    if: >-
+      always() && !cancelled() &&
+      needs.preflight.outputs.proceed == 'true' &&
+      needs.windows-package.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.windows-package.result == 'success'
+        with:
+          name: litscast-windows-x64
+          path: ${{ runner.temp }}/litscast-windows-x64
+      - name: Attach unsigned Windows installer to the existing unpublished draft
+        if: needs.windows-package.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          LITSCAST_WINDOWS_ARTIFACTS: ${{ runner.temp }}/litscast-windows-x64
+        run: |
+          python3 scripts/release-finalize.py --attach-windows "$VERSION" --output "$RUNNER_TEMP/staged"
+          {
+            echo "## Unsigned Windows installer attached"
+            echo ""
+            echo "Attached \`Litscast-${VERSION}-windows-x64-setup.exe\` and its \`.sha256\` checksum to the unpublished draft."
+            echo "This installer is unsigned (Windows SmartScreen: **More info -> Run anyway**) and omits optional virtual camera DLLs until Authenticode signing (#121) is added."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The draft is held (a prerelease named NOT READY) until this job lifts it,
+  # so a red or unfinished check, a missing package or a skipped job all leave
+  # something that ships to nobody. Re-run this job once what it names is fixed.
+  ready:
+    needs: [preflight, windows-package, attach-packages]
+    if: >-
+      always() && !cancelled() &&
+      needs.preflight.outputs.proceed == 'true' &&
+    runs-on: ubuntu-latest
+    # Main's checks start when the tag's commit merges and may still run.
+    timeout-minutes: 200
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMMIT: ${{ needs.preflight.outputs.commit }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - name: Every package was built, install-tested and attached
+        env:
+          WINDOWS: ${{ needs.windows-package.result }}
+          ATTACHED: ${{ needs.attach-packages.result }}
+        run: |
+          if [ "$WINDOWS:$ATTACHED" != success:success ]; then
+            echo "::error::Not ready to publish: Windows installer $WINDOWS, attaching it $ATTACHED"
+            exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
+      - name: CI, Engine E2E and Windows are green on this commit
+        run: python3 .github/scripts/release_ready.py "$COMMIT" --wait 180
+      - name: Mark the draft ready to publish
+        run: |
+          python3 scripts/release-finalize.py --mark-ready "$VERSION" --commit "$COMMIT"
+          echo "## v$VERSION is ready to publish" >> "$GITHUB_STEP_SUMMARY"

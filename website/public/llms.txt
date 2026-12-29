@@ -1,0 +1,14 @@
+# Litscast
+
+> Gravador i estudi de retransmissió gratuïts i de codi obert escrits en Rust. Grava el programa més cada pantalla, finestra i càmera com a fitxers ISO separats i sincronitzats amb un sol rellotge. L'aplicació, la CLI i els agents d'IA (`litscast mcp`, 7 eines per defecte que cobreixen tota l'API; `--tools all` exposa cada mètode com una eina pròpia, i `--tools chat` exposa només `read_chat`) comparteixen un sol motor.
+
+Disponible per a Windows x64 i Android (aplicació en desenvolupament, a la carpeta `android/`). Amb llicència doble MIT o Apache 2.0.
+
+## Enllaços
+
+- [Inici](https://litscast.com/): compilació interactiva de Litscast integrada amb Rune i selector de baixada.
+- [Repositori de GitHub](https://github.com/anomalyco/litscast): codi font, incidències i documentació.
+- [Versions](https://github.com/anomalyco/litscast/releases/latest): últims instal·ladors i sumes de verificació SHA-256.
+- [Configuració de MCP](https://github.com/anomalyco/litscast/blob/main/docs/mcp-tools.md): connecta un agent amb `claude mcp add litscast -- litscast mcp`.
+- [Referència de configuració](https://github.com/anomalyco/litscast/blob/main/docs/setup-reference.md): esquema TOML/JSON en text pla i WGSL Shader ABI 1.
+- [Proves de rendiment](https://github.com/anomalyco/litscast/blob/main/docs/benchmarks.md): xifres de CPU, memòria i fotogrames perduts davant d'OBS Studio 32.2.2 (OpenGL).

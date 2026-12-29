@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Litscast</string>
+    <string name="notification_channel">Retransmissió</string>
+    <string name="notification_title">Litscast està retransmetent</string>
+    <string name="notification_text">Toca per tornar a l\'aplicació.</string>
+</resources>

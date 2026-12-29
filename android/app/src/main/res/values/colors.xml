@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="litscast_panel">#141414</color>
+    <color name="litscast_stage">#080808</color>
+    <color name="litscast_accent">#F2C14E</color>
+</resources>

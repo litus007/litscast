@@ -1,0 +1,10 @@
+/// Standalone libSystem-only thin local CLI for Litscast (Blood v0.0.21).
+/// Zero external dependencies, zero log files, zero entitlements.
+Package {
+    name: "litscast_ctl"
+    version: "0.0.16"
+    entry: "litscast_ctl.main"
+    ffi: .Some { value: Ffi {
+        symbols: ["open", "fcntl", "read", "write", "close", "socket", "connect", "setsockopt", "signal", "execve"]
+    } }
+}

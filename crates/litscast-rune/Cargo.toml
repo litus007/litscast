@@ -1,0 +1,37 @@
+[package]
+name = "litscast-rune"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Litscast desktop for macOS, Windows and Linux, in Rune."
+
+[features]
+default = ["tooling"]
+tooling = ["rune/tooling"]
+
+[dependencies]
+anyhow = "1.0.104"
+base64 = "0.22.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+litscast-client = { path = "../litscast-client", features = ["shared"] }
+litscast-diagnostics = { path = "../litscast-diagnostics" }
+litscast-discovery = { path = "../litscast-discovery" }
+litscast-protocol = { path = "../litscast-protocol" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "4492f3187d5df5f48b277eb51f32042bb895c789", default-features = false, features = [
+    "accessibility", "dbus", "media", "metal-backend",
+    "native-file-dialog", "png", "wayland-csd-frame",
+    "wayland-csd-title", "x11",
+] }
+serde = "1.0.229"
+serde_json = "1.0.157"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+objc2 = "0.6.5"
+
+[target.'cfg(windows)'.dependencies]
+litscast-client = { path = "../litscast-client", features = ["wgpu"] }
+mimalloc = { version = "0.1", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

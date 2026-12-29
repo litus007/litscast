@@ -1,0 +1,5 @@
+.blood/
+out/
+litscast-log-relay
+*.o
+*.dSYM/

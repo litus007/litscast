@@ -1,0 +1,240 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = [
+    "crates/litscast-chat",
+    "crates/litscast-cli",
+    "crates/litscast-client",
+    "crates/litscast-daemon",
+    "crates/litscast-discovery",
+    "crates/litscast-engine",
+    "crates/litscast-obsws",
+    "crates/litscast-platform-stub",
+    "crates/litscast-protocol",
+    "crates/litscast-rune",
+    "crates/litscast-surfaces",
+]
+
+[workspace.package]
+version = "0.0.17"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/anomalyco/litscast"
+
+[patch.crates-io]
+# Rune's renderer and window hooks must match its pinned source.
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "4492f3187d5df5f48b277eb51f32042bb895c789" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "4492f3187d5df5f48b277eb51f32042bb895c789" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "4492f3187d5df5f48b277eb51f32042bb895c789" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "4492f3187d5df5f48b277eb51f32042bb895c789" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "4492f3187d5df5f48b277eb51f32042bb895c789" }
+# Same pipewire-rs API and system headers; resolve the C functions at runtime.
+pipewire-sys = { path = "vendor/pipewire-sys" }
+# xaac-rs 0.2.0 assumes signed c_char; Linux arm64 uses unsigned c_char.
+xaac-rs = { path = "vendor/xaac-rs" }
+
+# Noise suppression (RNNoise) runs in real time, and unoptimised it costs
+# about 11% of a core per channel, so its crates are optimised even in
+# debug builds (which the dev app runs).
+[profile.dev.package.nnnoiseless]
+opt-level = 3
+
+[profile.dev.package.easyfft]
+opt-level = 3
+
+[profile.dev.package.realfft]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
+# The app's interface library, for laying out and shaping text. Unoptimised
+# it is most of what litscast-rune's tests wait for: they went from 121 s to
+# 14 s, and the gate's whole test part from 206 s to 138 s once built and from
+# 283 s to 190 s after a change to the protocol (on a busier host). Compiling
+# these costs a clean build about 100 s, once.
+# litscast-rune itself stays as it is: optimised, its tests gain a second or
+# two and each rebuild takes twice as long.
+[profile.dev.package.rune]
+opt-level = 2
+
+[profile.dev.package.rune-text]
+opt-level = 2
+
+[profile.dev.package.rune-taffy]
+opt-level = 2
+
+[profile.dev.package.rune-core]
+opt-level = 2
+
+[profile.dev.package.rune-motion]
+opt-level = 2
+
+[profile.dev.package.parley]
+opt-level = 2
+
+[profile.dev.package.parley_engine]
+opt-level = 2
+
+[profile.dev.package.harfrust]
+opt-level = 2
+
+[profile.dev.package.skrifa]
+opt-level = 2
+
+[profile.dev.package.read-fonts]
+opt-level = 2
+
+[profile.dev.package.fontique]
+opt-level = 2
+
+# Shipped builds (`cargo build --profile dist`, used by scripts/release.sh):
+# default cold control-plane, schema, parser and compiler crates (protocol,
+# serde, schemars, toml, naga, cranelift, wasmparser, obsws, diagnostics) to
+# `opt-level = "z"`, with cross-crate ThinLTO and one codegen unit so hosted
+# runners avoid fat LTO's link time and peak memory on the large binaries.
+# Day-to-day `release` builds stay untouched so gates and CI stay fast.
+# Keep `panic = "unwind"`: litscastd and litscast-rune rely on catch_unwind to
+# contain worker and FFI panics without killing a live recording.
+# Keep `strip = "none"`: rustc invokes dsymutil first (via split-debuginfo =
+# "packed") before deleting object files, and packaging scripts strip only the
+# copied executables (after OpenH264 nm checks on Linux, and with Apple's
+# strip before codesign on macOS, avoiding rust-objcopy on Mach-O).
+[profile.dist]
+inherits = "release"
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+debug = "line-tables-only"
+split-debuginfo = "packed"
+strip = "none"
+
+# Pin real-time media, audio/DSP, codec, GPU, mux, UI rendering, text,
+# crypto, compression, image and SIMD crates to opt-level 3. Keep the
+# litscast-daemon and litscast-rune binary crates at 3 too: rustc runs the
+# ThinLTO post-link pipeline at the binary crate's opt-level, so lowering
+# either to "s" or "z" suppresses auto-vectorization in opt-level 3
+# dependencies (and litscast-daemon instantiates litscast-engine's generic
+# record loop over the platform backend). aws-lc-rs/aws-lc-sys intentionally
+# inherit "z" (enabling OPENSSL_SMALL): str0m-rust-crypto runs per-packet
+# SRTP on the RustCrypto crates pinned below, and only pulls aws-lc-rs via
+# dimpl/rcgen for DTLS certificate generation and handshakes.
+[profile.dist.package]
+# Workspace media/platform crates and ThinLTO-host binaries.
+litscast-daemon = { opt-level = 3 }
+litscast-rune = { opt-level = 3 }
+litscast-engine = { opt-level = 3 }
+litscast-mux = { opt-level = 3 }
+litscast-platform-windows = { opt-level = 3 }
+litscast-surfaces = { opt-level = 3 }
+litscast-openh264 = { opt-level = 3 }
+litscast-vp8 = { opt-level = 3 }
+litscast-media = { opt-level = 3 }
+litscast-vcam-dshow = { opt-level = 3 }
+litscast-vcam-wire = { opt-level = 3 }
+# Audio, DSP and codecs.
+nnnoiseless = { opt-level = 3 }
+easyfft = { opt-level = 3 }
+realfft = { opt-level = 3 }
+rustfft = { opt-level = 3 }
+opus2 = { opt-level = 3 }
+libopus_sys = { opt-level = 3 }
+lewton = { opt-level = 3 }
+xaac-rs = { opt-level = 3 }
+libxaac-sys = { opt-level = 3 }
+openh264 = { opt-level = 3 }
+libm = { opt-level = 3 }
+# GPU, UI rendering, layout, text shaping and rasterization.
+wgpu-hal = { opt-level = 3 }
+rune-gpu = { opt-level = 3 }
+rune-render = { opt-level = 3 }
+rune-media = { opt-level = 3 }
+rune-core = { opt-level = 3 }
+rune-staging = { opt-level = 3 }
+rune-motion = { opt-level = 3 }
+rune-paint = { opt-level = 3 }
+rune-present = { opt-level = 3 }
+rune-image = { opt-level = 3 }
+rune-taffy = { opt-level = 3 }
+rune-text = { opt-level = 3 }
+harfrust = { opt-level = 3 }
+skrifa = { opt-level = 3 }
+read-fonts = { opt-level = 3 }
+parley = { opt-level = 3 }
+parley_engine = { opt-level = 3 }
+swash = { opt-level = 3 }
+zeno = { opt-level = 3 }
+cosmic-text = { opt-level = 3 }
+tiny-skia = { opt-level = 3 }
+tiny-skia-path = { opt-level = 3 }
+kurbo = { opt-level = 3 }
+taffy = { opt-level = 3 }
+# Crypto and hashing (TLS, SRTP, mux, render caches).
+ring = { opt-level = 3 }
+blake3 = { opt-level = 3 }
+aes = { opt-level = 3 }
+aes-gcm = { opt-level = 3 }
+ctr = { opt-level = 3 }
+ghash = { opt-level = 3 }
+polyval = { opt-level = 3 }
+chacha20 = { opt-level = 3 }
+chacha20poly1305 = { opt-level = 3 }
+sha1 = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+hmac = { opt-level = 3 }
+hkdf = { opt-level = 3 }
+str0m-rust-crypto = { opt-level = 3 }
+subtle = { opt-level = 3 }
+# Compression, image codecs, pixel/SIMD helpers and locks.
+flate2 = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+zlib-rs = { opt-level = 3 }
+fdeflate = { opt-level = 3 }
+crc32fast = { opt-level = 3 }
+simd-adler32 = { opt-level = 3 }
+simdutf8 = { opt-level = 3 }
+memchr = { opt-level = 3 }
+png = { opt-level = 3 }
+image = { opt-level = 3 }
+image-webp = { opt-level = 3 }
+zune-core = { opt-level = 3 }
+zune-jpeg = { opt-level = 3 }
+gif = { opt-level = 3 }
+weezl = { opt-level = 3 }
+bytemuck = { opt-level = 3 }
+half = { opt-level = 3 }
+wide = { opt-level = 3 }
+parking_lot = { opt-level = 3 }
+parking_lot_core = { opt-level = 3 }
+bytes = { opt-level = 3 }
+# Warm per-frame, per-packet and per-audio-block runtime crates: keep at "s"
+# rather than "z" so LLVM avoids minsize inlining limits and AArch64 machine
+# outlining on UI paint, GPU command encoding, RTP and Wasm dispatch, while
+# their compile-time companions (naga, cranelift-*, wasmparser,
+# wasmtime-environ, wasmtime-internal-cranelift) stay at "z".
+rune = { opt-level = "s" }
+wgpu = { opt-level = "s" }
+wgpu-core = { opt-level = "s" }
+str0m = { opt-level = "s" }
+str0m-proto = { opt-level = "s" }
+wasmtime = { opt-level = "s" }
+wasmtime-internal-core = { opt-level = "s" }
+
+# Shipped `litscast` CLI/MCP binary (used by scripts/release.sh). It runs no
+# real-time media or recording in-process (`litscast record` spawns an isolated
+# Litscast Engine.app owned by a pipe that finalizes on abrupt parent exit),
+# and QuickJS exceptions/timeouts are C-level errors rather than Rust panics,
+# so `panic = "abort"` is sound across C FFI (never unwinds into QuickJS) and
+# drops unwind landing pads and tables while keeping the panic hook, frame
+# pointers and packed `.dSYM` line tables. Fat LTO fits comfortably in memory
+# on this smaller crate graph (unlike litscastd and litscast-rune).
+[profile.dist-cli]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = "line-tables-only"
+split-debuginfo = "packed"
+strip = "none"

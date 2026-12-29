@@ -1,0 +1,16 @@
+/target
+.DS_Store
+/dist
+/.litscast.lock
+__pycache__/
+*.py[co]
+
+# Android local/build output
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/app/.cxx/
+/android/local.properties
+/android/.idea/
+/android/.kotlin/
+*.iml

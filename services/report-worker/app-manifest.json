@@ -1,0 +1,16 @@
+{
+  "name": "Litscast Bug Reports",
+  "url": "https://github.com/anomalyco/litscast",
+  "description": "Files bug reports sent from the Litscast app as issues on anomalyco/litscast.",
+  "public": false,
+  "hook_attributes": {
+    "url": "https://github.com/anomalyco/litscast",
+    "active": false
+  },
+  "redirect_url": "http://127.0.0.1:3999/callback",
+  "default_permissions": {
+    "issues": "write",
+    "metadata": "read"
+  },
+  "default_events": []
+}

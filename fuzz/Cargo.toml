@@ -1,0 +1,58 @@
+# Fuzz targets for parsers of untrusted input (AGENTS.md). Not a workspace
+# member: run with cargo-fuzz on nightly, e.g. `cargo +nightly fuzz run h264`
+# from this folder. `cargo test` runs the same checks on fixed and
+# pseudo-random inputs (litscast-protocol h264.rs and mp4_edits.rs tests).
+[package]
+name = "litscast-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+litscast-chat = { path = "../crates/litscast-chat" }
+libfuzzer-sys = "0.4"
+litscast-media-protocol = { path = "../crates/litscast-media-protocol" }
+litscast-protocol = { path = "../crates/litscast-protocol" }
+litscast-vcam-wire = { path = "../crates/litscast-vcam-wire" }
+
+[[bin]]
+name = "twitch"
+path = "fuzz_targets/twitch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "h264"
+path = "fuzz_targets/h264.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mp4_edits"
+path = "fuzz_targets/mp4_edits.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vcam_header"
+path = "fuzz_targets/vcam_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "media_frame"
+path = "fuzz_targets/media_frame.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace, so the main one doesn't need it.
+[workspace]
+members = ["."]

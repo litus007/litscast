@@ -1,0 +1,19 @@
+[package]
+name = "litscast-vcam-dshow"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Windows DirectShow capture source for the Litscast camera publisher."
+
+[lib]
+crate-type = ["cdylib"]
+
+[build-dependencies]
+cc = "1.8.0"
+
+[target.'cfg(windows)'.dependencies]
+litscast-ipc = { path = "../litscast-ipc" }
+litscast-protocol = { path = "../litscast-protocol" }
+litscast-vcam-wire = { path = "../litscast-vcam-wire" }
+windows-sys = { version = "0.61", features = ["Win32_System_RemoteDesktop"] }

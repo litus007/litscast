@@ -1,0 +1,97 @@
+# Litscast per a Android
+
+L'aplicació d'Android és dins la carpeta `android/` del repositori. Està feta
+amb Java natiu i RootEncoder 2.8.2 (MediaCodec H.264/AAC + RTMP/RTMPS).
+
+## Funcions
+
+L'aplicació té dues modalitats, triades amb els botons de dalt:
+
+- **Directe IRL:** pantalla neta per retransmetre des del mòbil. La
+  previsualització ocupa la part de dalt amb només una etiqueta d'estat
+  discreta; els ajustos estan plegats al botó «Ajustos» per no omplir la
+  pantalla. Inclou:
+  - Retransmetre la càmera (selfie o del darrere, amb botó per girar-la) o la
+    pantalla del mòbil amb `MediaProjection` i micròfon o so del sistema
+    (Android 10 o més). El directe va directe al canal RTMP (Twitch, YouTube o
+    el servidor propi); no cal cap ordinador.
+  - **Càmera dual:** a «Ajustos» es pot activar «Càmera dual» per mostrar la
+    càmera del darrere en gran i la selfie en petit a dalt a la dreta dins del
+    mateix directe. Depèn que el mòbil pugui obrir les dues càmeres alhora; si
+    no es pot obrir la segona, l'app avisa amb un missatge i continua amb la
+    càmera principal.
+  - Retransmissió a Twitch, YouTube o qualsevol servidor RTMP/RTMPS.
+  - Qualitat configurable: 1280×720, bits per segon i fotogrames per segon,
+    desats entre sessions.
+  - **Xat del directe:** el botó «Xat» obre un panell amb el xat incrustat. Pots
+    escriure el nom d'un canal de Twitch (obre el xat públic del canal) o una
+    URL de xat (per exemple el xat d'un directe de YouTube). El canal es desa.
+  - Servei en primer pla amb notificació i botó per aturar la retransmissió.
+- **Control del PC:** enllaça el mòbil amb el directe del teu PC a la mateixa
+  xarxa pel servidor obs-websocket de Litscast i controla'l a distància. Permet
+  canviar d'escena, iniciar o aturar el directe i la gravació, silenciar
+  micròfons i activar el mode estudi o fer-ne la transició. Si el PC deixa de
+  respondre, l'aplicació avisa i es reconnecta tota sola; el botó «Reintenta
+  ara» ho torna a provar a l'instant sense tornar a escriure la contrasenya.
+- Interfície fosca amb els colors de l'aplicació d'escriptori: grisos neutres,
+  groc per a la selecció i el botó principal, verd per al directe i vermell per
+  a la gravació.
+- Interfície en català.
+
+## Compilar
+
+Cal Android SDK (API 36) i JDK 17 o més. Obre la carpeta `android/` amb Android
+Studio o executa:
+
+```sh
+cd android
+./gradlew assembleDebug
+```
+
+L'APK queda a `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+## Instal·lar i provar
+
+1. Connecta el mòbil amb depuració USB o usa un emulador amb càmera.
+2. Executa `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`.
+3. Obre Litscast, tria «Directe IRL», prem «Ajustos» per triar Pantalla o
+   Càmera i escriu l'adreça RTMP amb la clau; després prem «Inicia la
+   retransmissió». Per veure el xat, prem «Xat» i escriu el canal de Twitch o
+   la URL del xat.
+4. Accepta els permisos de càmera, micròfon, notificacions i captura de
+   pantalla quan Android els demani.
+
+## Control del PC
+
+La modalitat «Control del PC» necessita que Litscast escolti a la xarxa local. A l'ordinador:
+
+```sh
+litscast websocket enable --bind 0.0.0.0
+```
+
+El primer cop dona una contrasenya que es mostra una sola vegada. Al mòbil,
+obre la pestanya «Control del PC», escriu l'adreça de l'ordinador, el port (4455 de
+fàbrica) i la contrasenya, i prem «Connecta».
+
+Si el PC no contesta durant 10 segons, l'aplicació mostra l'avís «El PC no
+respon. Es reconnecta automàticament…», espera 2 segons i ho torna a provar
+(la espera es duplica fins a 15 segons si falla més vegades). El botó
+«Reintenta ara» ho prova de seguida. La contrasenya es desa i no cal tornar-la
+a escriure; per cancel·lar els intents, prem «Desconnecta».
+
+El servidor obs-websocket exposa qui pot intentar la contrasenya i els seus
+clients controlen la gravació i el directe. Fes servir només la xarxa local de
+confiança i atura'l amb `litscast websocket disable` quan no el necessitis.
+
+## Pendent
+
+- Gravació local MP4 al mòbil (el botó encara no hi és).
+- El xat incrustat fa servir la pàgina web pública del xat (Twitch o una URL
+  que hi enllacis); no llegeix el xat amb un compte propi ni permet enviar-hi
+  missatges des de l'aplicació.
+- La càmera dual depèn del maquinari del mòbil (alguns models no permeten
+  obrir les càmeres frontal i del darrere al mateix temps) i s'ha de provar en
+  cada model. Quan falla, l'app mostra un avís i continua només amb la càmera
+  principal.
+- Provar en mòbils reals de diferents fabricants; les càmeres i la captura
+  d'àudio intern varien segons el dispositiu.

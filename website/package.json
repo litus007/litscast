@@ -1,0 +1,18 @@
+{
+  "name": "litscast-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "cf deploy --profile work",
+    "check": "cf deploy --dry-run --profile work"
+  },
+  "devDependencies": {
+    "cf": "1.0.0-beta.20",
+    "wrangler": "4.154.0"
+  },
+  "overrides": {
+    "undici": "^7.30.1",
+    "ws": "^8.23.0",
+    "zod": "^4.6.6"
+  }
+}
