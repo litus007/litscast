@@ -3790,7 +3790,6 @@ dependencies = [
  "litscast-diagnostics",
  "litscast-discovery",
  "litscast-protocol",
- "litscast-remote-camera",
  "mimalloc",
  "objc2 0.6.5",
  "rune",

@@ -29,7 +29,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoTaskMemPWSTR,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2CompositionControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DownloadStartingEventHandler,
     LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     PermissionRequestedEventHandler, ProcessFailedEventHandler, ScriptDialogOpeningEventHandler,
@@ -81,11 +82,12 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics, MSG, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT,
-    RegisterClassW, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOWNOACTIVATE, ShowWindow,
-    TranslateMessage, WM_APP, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, GetSystemMetrics,
+    MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
+    PostQuitMessage, PostThreadMessageW, QS_ALLINPUT, RegisterClassW, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SW_SHOW, SW_SHOWNOACTIVATE, ShowWindow, TranslateMessage, WM_APP,
+    WM_DESTROY, WM_SIZE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::{HRESULT, HSTRING, Interface, PCWSTR, PWSTR, w};
 use windows_numerics::Vector2;
@@ -270,6 +272,11 @@ fn decode_audio(message: &str) -> Option<DecodedAudio> {
 }
 
 pub fn main() -> i32 {
+    let mut cli = std::env::args().skip(1);
+    if cli.next().as_deref() == Some("--control-room") {
+        let url = cli.next().unwrap_or_default();
+        return control_room(&url);
+    }
     // The page's own background is transparent until it paints one; set
     // before spawning threads or initializing COM/WebView2 to avoid a flash.
     // SAFETY: the process is still single-threaded.
@@ -2201,6 +2208,221 @@ fn pump() {
             DispatchMessageW(&message);
         }
     }
+}
+
+std::thread_local! {
+    static ROOM_CONTROLLER: RefCell<Option<ICoreWebView2Controller>> = const { RefCell::new(None) };
+}
+
+unsafe extern "system" fn room_window_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_SIZE => {
+            ROOM_CONTROLLER.with(|cell| {
+                if let Some(controller) = cell.borrow().as_ref() {
+                    let mut rect = RECT::default();
+                    if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
+                        let _ = unsafe { controller.SetBounds(rect) };
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+/// A visible window of its own for the VDO.Ninja control room. It lives in
+/// this helper so the main app does not need to link WebView2; the app opens
+/// it with `litscast-browser --control-room <url>` and the window stays open
+/// until the operator closes it.
+fn control_room(url: &str) -> i32 {
+    if url.is_empty() {
+        eprintln!("litscast-browser --control-room needs a URL");
+        return 2;
+    }
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if let Err(error) = CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() {
+            eprintln!("CoInitializeEx: {error}");
+            return 3;
+        }
+    }
+    if let Err(error) = runtime_version() {
+        eprintln!("{error}");
+        return 3;
+    }
+    let hwnd = match room_window() {
+        Ok(hwnd) => hwnd,
+        Err(error) => {
+            eprintln!("{error}");
+            return 3;
+        }
+    };
+    let profile = match user_data_folder() {
+        Ok(profile) => profile,
+        Err(error) => {
+            eprintln!("{error}");
+            return 3;
+        }
+    };
+    let options = CoreWebView2EnvironmentOptions::default();
+    unsafe { options.set_additional_browser_arguments(BROWSER_ARGUMENTS.to_string()) };
+    let options: ICoreWebView2EnvironmentOptions = options.into();
+    let environment = {
+        let (send, receive) = mpsc::channel();
+        let folder = HSTRING::from(profile.0.as_os_str());
+        let result = CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| unsafe {
+                CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, &options, &handler)
+                    .map_err(webview2_com::Error::WindowsError)
+            }),
+            Box::new(move |result, environment| {
+                result?;
+                let _ = send.send(environment.ok_or_else(|| windows::core::Error::from(E_POINTER)));
+                Ok(())
+            }),
+        );
+        match result {
+            Ok(()) => match receive.recv() {
+                Ok(Ok(environment)) => environment,
+                Ok(Err(error)) => {
+                    eprintln!("starting WebView2: {error}");
+                    return 3;
+                }
+                Err(_) => {
+                    eprintln!("WebView2 didn't start");
+                    return 3;
+                }
+            },
+            Err(error) => {
+                eprintln!("starting WebView2: {error:?}");
+                return 3;
+            }
+        }
+    };
+    let controller = {
+        let (send, receive) = mpsc::channel();
+        let result = CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| unsafe {
+                environment
+                    .CreateCoreWebView2Controller(hwnd, &handler)
+                    .map_err(webview2_com::Error::WindowsError)
+            }),
+            Box::new(move |result, controller| {
+                result?;
+                let _ = send.send(controller.ok_or_else(|| windows::core::Error::from(E_POINTER)));
+                Ok(())
+            }),
+        );
+        match result {
+            Ok(()) => match receive.recv() {
+                Ok(Ok(controller)) => controller,
+                Ok(Err(error)) => {
+                    eprintln!("creating the control room view: {error}");
+                    return 3;
+                }
+                Err(_) => {
+                    eprintln!("WebView2 didn't create the control room view");
+                    return 3;
+                }
+            },
+            Err(error) => {
+                eprintln!("creating the control room view: {error:?}");
+                return 3;
+            }
+        }
+    };
+    unsafe {
+        let mut rect = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rect);
+        let _ = controller.SetBounds(rect);
+        let _ = controller.SetIsVisible(true);
+    }
+    let webview = match unsafe { controller.CoreWebView2() } {
+        Ok(webview) => webview,
+        Err(error) => {
+            eprintln!("CoreWebView2: {error}");
+            return 3;
+        }
+    };
+    unsafe {
+        if let Ok(settings) = webview.Settings() {
+            let _ = settings.SetAreDefaultContextMenusEnabled(true);
+            let _ = settings.SetAreDefaultScriptDialogsEnabled(true);
+            let _ = settings.SetAreDevToolsEnabled(false);
+            let _ = settings.SetIsStatusBarEnabled(false);
+            let _ = settings.SetIsWebMessageEnabled(false);
+        }
+        let mut token = 0i64;
+        let _ = webview.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(|_, event| {
+                if let Some(event) = event {
+                    let _ = event.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+        let _ = webview.add_ScriptDialogOpening(
+            &ScriptDialogOpeningEventHandler::create(Box::new(|_, _| Ok(()))),
+            &mut token,
+        );
+        let _ = webview.Navigate(&HSTRING::from(url));
+    }
+    ROOM_CONTROLLER.with(|cell| *cell.borrow_mut() = Some(controller));
+    let mut message = MSG::default();
+    unsafe {
+        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    ROOM_CONTROLLER.with(|cell| *cell.borrow_mut() = None);
+    0
+}
+
+/// The control room's own window: normal title bar, resizable and visible.
+fn room_window() -> Result<HWND, String> {
+    let instance: HINSTANCE = unsafe { GetModuleHandleW(None) }
+        .map_err(hr("GetModuleHandleW"))?
+        .into();
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(room_window_proc),
+        hInstance: instance,
+        lpszClassName: w!("LitscastControlRoom"),
+        ..Default::default()
+    };
+    unsafe { RegisterClassW(&class) };
+    let hwnd = unsafe {
+        CreateWindowExW(
+            Default::default(),
+            w!("LitscastControlRoom"),
+            w!("Litscast · Sala de control VDO.Ninja"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            140,
+            90,
+            1280,
+            820,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+    }
+    .map_err(hr("creating the control room window"))?;
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+    }
+    Ok(hwnd)
 }
 
 #[cfg(test)]

@@ -241,6 +241,16 @@ mateix CLI la serveix en local. Per a un invitat fora d'aquest ordinador cal
 exposar aquest servidor amb HTTPS (túnel o servidor amb certificat); la web
 estàtica de Vercel no substitueix aquesta màscara dinàmica ni l'API local.
 
+**Integració nativa amb VDO.Ninja directe (30/12/2026):** la pantalla
+nativa «Eines → Control de càmeres externes…» ja no necessita el servidor
+local ni cap túnel. Quan s'obre, crea la sala i la contrasenya, i els enllaços
+apunten directament a `https://vdo.ninja/`: l'enllaç de l'invitat (`?room=…`),
+la sala de control (`?director=…`) i la font Navegador automàtica (`?scene=0`).
+La sala de control s'obre amb el botó «Obre la sala de control» en una finestra
+pròpia de Litscast (amb WebView2) i té totes les opcions de la web de VDO.Ninja. El servidor local `litscast remote-camera` i la
+seva màscara amb túnel HTTPS es mantenen com a opció avançada per a qui vulgui
+una pàgina pròpia i el seu propi túnel.
+
 **WebGL en fred (web):** `website/public/boot.js` ara reintenta sol fins a 2
 vegades quan l'arrencada WebGL falla per `WebGL2 shader compilation timed out`
 (o per un `runegpufallback` no aturat), amb comptador a `sessionStorage`

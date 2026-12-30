@@ -324,12 +324,14 @@ const MENUS: &[Menu] = &[
                 "get started",
             ]),
             entry("Afegeix una pauta…", cues::open).also(&["timer", "schedule", "automatic scene switcher"]),
-            entry("Càmera remota…", remote_camera::open).also(&[
+            entry("Control de càmeres externes…", remote_camera::open).also(&[
                 "remote camera",
                 "phone",
                 "mobile",
                 "invite",
                 "camera link",
+                "vdo.ninja",
+                "control room",
             ]),
             entry("Permisos…", |s| {
                 s.open_dialog("wizard:permissions", "")

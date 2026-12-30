@@ -19,7 +19,6 @@ litscast-client = { path = "../litscast-client", features = ["shared"] }
 litscast-diagnostics = { path = "../litscast-diagnostics" }
 litscast-discovery = { path = "../litscast-discovery" }
 litscast-protocol = { path = "../litscast-protocol" }
-litscast-remote-camera = { path = "../litscast-remote-camera" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "4492f3187d5df5f48b277eb51f32042bb895c789", default-features = false, features = [
     "accessibility", "dbus", "media", "metal-backend",
     "native-file-dialog", "png", "wayland-csd-frame",
