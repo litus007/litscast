@@ -140,9 +140,27 @@ function finish() {
   if (done) return;
   done = true;
   clearTimeout(stallTimer);
+  try { sessionStorage.removeItem(RETRY_KEY); } catch { /* ignore */ }
   poster.hidden = true;
   progress.hidden = true;
   pill.hidden = true;
+}
+
+const RETRY_KEY = 'litscast:webgl-retry';
+const MAX_RETRIES = 2;
+
+// A cold WebGL start can hit the shader compilation timeout on the first
+// load. Reload once or twice: the browser's shader cache is warm by then.
+function retryWebgl() {
+  if (done || activeVariant !== 'webgl' || !booted) return false;
+  let attempts = 0;
+  try { attempts = Number(sessionStorage.getItem(RETRY_KEY) || 0); } catch { return false; }
+  if (attempts >= MAX_RETRIES) return false;
+  try { sessionStorage.setItem(RETRY_KEY, String(attempts + 1)); } catch { return false; }
+  booted = false;
+  setProgress(0.1, 'Recuperant la vista');
+  setTimeout(() => location.reload(), 600);
+  return true;
 }
 
 document.addEventListener('litscast:ready', finish, { once: true });
@@ -212,6 +230,7 @@ async function startApp() {
 
 window.addEventListener('runepanic', (e) => {
   e?.preventDefault?.();
+  if (retryWebgl()) return;
   booted = false;
   setPrompt('Preview unavailable', 'Retry', () => location.reload());
 });
@@ -219,6 +238,7 @@ window.addEventListener('runegpufallback', (e) => {
   // Defer a microtask so loader.js's one-shot WebGL2 reload can call preventDefault first.
   queueMicrotask(() => {
     if (e?.defaultPrevented || done) return;
+    if (retryWebgl()) return;
     booted = false;
     setPrompt('Preview unavailable', 'Retry', () => location.reload());
   });

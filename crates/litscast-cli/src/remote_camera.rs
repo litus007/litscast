@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::net::{TcpListener, TcpStream};
 use std::process::ExitCode;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -24,8 +24,9 @@ pub struct RemoteCameraArgs {
     /// Port local del servidor de la màscara.
     #[arg(long, default_value_t = 8787)]
     port: u16,
-    /// Adreça pública que surt als enllaços (per exemple la IP de la xarxa
-    /// local o un túnel HTTPS). Per defecte es calcula amb la IP local.
+    /// Adreça pública HTTPS que surt als enllaços de l'invitat (per exemple
+    /// un túnel HTTPS). Per defecte http://127.0.0.1:port, que només funciona
+    /// en aquest ordinador.
     #[arg(long)]
     public_url: Option<String>,
     /// Servei OBS Ninja a fer servir per sota (per autoallotjar-lo, canvia'l).
@@ -78,7 +79,6 @@ pub fn run(args: RemoteCameraArgs) -> Result<ExitCode> {
     let base = args
         .public_url
         .map(|url| url.trim_end_matches('/').to_string())
-        .or_else(|| local_ipv4().map(|ip| format!("http://{ip}:{port}")))
         .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
     let config = Config {
         base,
@@ -88,7 +88,9 @@ pub fn run(args: RemoteCameraArgs) -> Result<ExitCode> {
     let local_url = format!("http://127.0.0.1:{port}/");
     println!("Màscara de càmera remota de Litscast (prototip)");
     println!("Obre la configuració al navegador: {local_url}");
-    println!("Adreça per a l'invitat: {}/", config.base);
+    println!(
+        "Per convidar una altra persona, passa --public-url https://... amb un túnel HTTPS: amb HTTP la càmera i el micròfon queden bloquejats."
+    );
     println!(
         "Afegeix l'adreça de la vista com a font Navegador a Litscast (les pàgines ho recorden)."
     );
@@ -407,13 +409,6 @@ fn js_string(value: &str) -> String {
         .replace('<', "\\u003c")
 }
 
-fn local_ipv4() -> Option<String> {
-    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("8.8.8.8:80").ok()?;
-    let ip = socket.local_addr().ok()?.ip();
-    (!ip.is_loopback()).then(|| ip.to_string())
-}
-
 #[cfg(test)]
 fn enc(value: &str) -> String {
     let mut out = String::new();
@@ -438,7 +433,8 @@ fn push_url(
     bitrate: &str,
 ) -> String {
     format!(
-        "{vdo}/?push={}&password={}&label={}&quality={}&videobitrate={}&cleanoutput&hideheader&noheader&transparent",
+        "{vdo}/?push={}&room={}&password={}&label={}&quality={}&videobitrate={}&consent&autostart&webcam&cleanoutput&hideheader&noheader&transparent",
+        enc(id),
         enc(id),
         enc(password),
         enc(name),
@@ -459,7 +455,8 @@ fn view_url(
 ) -> String {
     let audio = if preview { "&noaudio" } else { "" };
     format!(
-        "{vdo}/?view={}&password={}&quality={}&videobitrate={}&solo&cleanoutput&hideheader&noheader&transparent{audio}",
+        "{vdo}/?view={}&room={}&password={}&quality={}&videobitrate={}&solo&cleanoutput&hideheader&noheader&transparent{audio}",
+        enc(id),
         enc(id),
         enc(password),
         enc(quality),
@@ -516,6 +513,7 @@ const HOST_HTML: &str = r##"<!doctype html>
 <p class="hint" id="warn" style="display:none;color:#f0a35e"></p>
 <p class="hint">Afegeix aquesta adreça com a font <b>Navegador</b> a l'escena de Litscast. La vista mostra només el vídeo de l'invitat, amb la marca de Litscast. Si l'invitat encara no ha començat, la imatge apareix quan comparteixi la càmera.</p>
 </section>
+<iframe id="directorFrame" allow="autoplay; fullscreen" title="Director de la càmera remota" style="position:absolute;width:0;height:0;border:0;visibility:hidden" aria-hidden="true"></iframe>
 <section class="card">
 <h2>2. Vista prèvia</h2>
 <div class="stage"><div class="empty" id="previewEmpty">Prem «Carrega la vista prèvia» per veure la càmera remota aquí mateix.</div><iframe id="previewFrame" allow="autoplay; fullscreen; camera; microphone" title="Vista prèvia de la càmera remota"></iframe></div>
@@ -531,6 +529,8 @@ const HOST_HTML: &str = r##"<!doctype html>
 </main>
 <script>
 const DEFAULT_BASE = __DEFAULT_BASE__;
+const VDO = __VDO_ORIGIN__;
+const frameOrigin = new URL(VDO).origin;
 const $ = id => document.getElementById(id);
 const enc = encodeURIComponent;
 function randomChars(n, alphabet) {
@@ -544,6 +544,7 @@ const state = { id: '', pw: '' };
 function newRoom() {
   state.id = 'litscast' + randomChars(10, 'abcdefghijklmnopqrstuvwxyz0123456789');
   state.pw = randomChars(12, 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789');
+  $('directorFrame').src = `${VDO}/?director=${enc(state.id)}&password=${enc(state.pw)}&cleanoutput&hideheader&noheader&transparent`;
 }
 function cleanBase() {
   return ($('base').value.trim() || DEFAULT_BASE).replace(/\/+$/, '');
@@ -556,16 +557,18 @@ function inviteUrl() {
   return `${cleanBase()}/join?${params}`;
 }
 function viewUrl(preview) {
-  return `${cleanBase()}/view?id=${enc(state.id)}&pw=${enc(state.pw)}&quality=${enc($('quality').value)}&bitrate=${enc(bitrate())}` + (preview ? '&preview=1' : '');
+  return `${location.origin}/view?id=${enc(state.id)}&pw=${enc(state.pw)}&quality=${enc($('quality').value)}&bitrate=${enc(bitrate())}` + (preview ? '&preview=1' : '');
 }
 function refreshLinks() {
   $('invite').value = inviteUrl();
   $('viewLink').value = viewUrl(false);
-  const local = /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(cleanBase());
-  $('warn').style.display = local ? '' : 'none';
+  const base = cleanBase();
+  const local = /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(base);
+  const insecure = /^http:\/\//.test(base) && !local;
+  $('warn').style.display = (local || insecure) ? '' : 'none';
   $('warn').textContent = local
-    ? 'Aquesta adreça només funciona en aquest ordinador. Per convidar un mòbil, posa la IP local de l\'ordinador o un túnel HTTPS a «Adreça pública».'
-    : '';
+    ? 'Aquesta adreça només funciona en aquest ordinador. Per convidar un mòbil o un altre ordinador, posa una adreça HTTPS de túnel a «Adreça pública».'
+    : (insecure ? 'Aquesta adreça és HTTP. Els navegadors bloquegen la càmera i el micròfon fora de localhost; fes servir una adreça HTTPS (túnel) per convidar algú.' : '');
 }
 async function copy(input) {
   input.select();
@@ -608,7 +611,18 @@ async function pollHost() {
   clearTimeout(hostState.timer);
   hostState.timer = setTimeout(pollHost, 800);
 }
+function sendDirector(action, value) {
+  const msg = { action, target: state.id };
+  if (value !== undefined) msg.value = value;
+  try { $('directorFrame').contentWindow.postMessage(msg, frameOrigin); } catch (e) {}
+}
 async function sendAction(action) {
+  if (action === 'mic_off') sendDirector('mic', false);
+  else if (action === 'mic_on') sendDirector('mic', true);
+  else if (action === 'cam_off') sendDirector('camera', false);
+  else if (action === 'cam_on') sendDirector('camera', true);
+  else if (action === 'cam_toggle') sendDirector('camera', 'toggle');
+  else if (action === 'kick') sendDirector('hangup');
   try { await hostApi('/api/command', { action }, 'POST'); } catch (e) {}
   $('controlStatus').textContent = 'Ordre enviada.';
   setTimeout(() => { $('controlStatus').textContent = 'Les ordres arriben a la pàgina de l\'invitat en un segon.'; }, 1200);
@@ -701,7 +715,7 @@ function resetToggles() {
 }
 $('title').textContent = name + ' · Litscast';
 function pushUrl() {
-  const q = `push=${encodeURIComponent(id)}&password=${encodeURIComponent(pw)}&label=${encodeURIComponent(name)}&quality=${encodeURIComponent(quality)}&videobitrate=${encodeURIComponent(bitrate)}&cleanoutput&hideheader&noheader&transparent`;
+  const q = `push=${encodeURIComponent(id)}&room=${encodeURIComponent(id)}&password=${encodeURIComponent(pw)}&label=${encodeURIComponent(name)}&quality=${encodeURIComponent(quality)}&videobitrate=${encodeURIComponent(bitrate)}&consent&autostart&webcam&cleanoutput&hideheader&noheader&transparent`;
   return `${VDO}/?${q}`;
 }
 function stop() {
@@ -777,7 +791,7 @@ if (!/^[A-Za-z0-9]{1,30}$/.test(id)) {
   }
   poll();
   window.addEventListener('message', event => {
-    if (event.source !== $('frame').contentWindow) return;
+    if (kicked || event.source !== $('frame').contentWindow) return;
     if (!event.data || event.data.action !== 'push-connection') return;
     $('status').textContent = event.data.value
       ? 'Connectat amb Litscast. La càmera s\'està enviant.'
@@ -803,7 +817,7 @@ const bitrate = params.get('bitrate') || (quality === '1080p' ? '4500' : quality
 const preview = params.get('preview') === '1';
 const frame = document.getElementById('frame');
 if (/^[A-Za-z0-9]{1,30}$/.test(id)) {
-  const q = `view=${encodeURIComponent(id)}&password=${encodeURIComponent(pw)}&quality=${encodeURIComponent(quality)}&videobitrate=${encodeURIComponent(bitrate)}&solo&cleanoutput&hideheader&noheader&transparent` + (preview ? '&noaudio' : '');
+  const q = `view=${encodeURIComponent(id)}&room=${encodeURIComponent(id)}&password=${encodeURIComponent(pw)}&quality=${encodeURIComponent(quality)}&videobitrate=${encodeURIComponent(bitrate)}&solo&cleanoutput&hideheader&noheader&transparent` + (preview ? '&noaudio' : '');
   frame.src = `${VDO}/?${q}`;
   frame.addEventListener('load', () => { document.getElementById('viewLoading').style.display = 'none'; });
 } else {
@@ -886,7 +900,7 @@ mod tests {
             "1080p",
             "4500",
         );
-        assert!(url.starts_with("https://vdo.ninja/?push=litscastabc123&password=p%26ss%20word&label=Anna%20Maria&quality=1080p&videobitrate=4500"));
+        assert!(url.starts_with("https://vdo.ninja/?push=litscastabc123&room=litscastabc123&password=p%26ss%20word&label=Anna%20Maria&quality=1080p&videobitrate=4500&consent&autostart&webcam"));
         assert!(url.contains("&cleanoutput&hideheader&noheader&transparent"));
     }
 
@@ -894,7 +908,7 @@ mod tests {
     fn view_url_is_clean_and_preview_is_muted() {
         let live = view_url("https://vdo.ninja", "room1", "secret", "720p", "2500", false);
         let preview = view_url("https://vdo.ninja", "room1", "secret", "720p", "2500", true);
-        assert!(live.contains("view=room1&password=secret"));
+        assert!(live.contains("view=room1&room=room1&password=secret"));
         assert!(live.contains("&solo&cleanoutput&hideheader&noheader&transparent"));
         assert!(!live.contains("noaudio"));
         assert!(preview.ends_with("&noaudio"));
@@ -908,10 +922,16 @@ mod tests {
         assert!(host.contains("Litscast · Càmera remota"));
         assert!(host.contains("\"http://192.168.1.20:8787\""));
         assert!(host.contains("Aquesta adreça només funciona en aquest ordinador"));
+        assert!(host.contains("directorFrame"));
+        assert!(host.contains("?director=${enc(state.id)}&password=${enc(state.pw)}"));
+        assert!(host.contains("sendDirector('hangup')"));
+        assert!(host.contains("sendDirector('mic', false)"));
+        assert!(host.contains("sendDirector('camera', false)"));
         assert!(join.contains("Comença a compartir"));
         assert!(join.contains("Micròfon: actiu"));
         assert!(join.contains("postMessage(command, frameOrigin)"));
-        assert!(join.contains("cleanoutput&hideheader&noheader&transparent"));
+        assert!(join.contains("&room=${encodeURIComponent(id)}"));
+        assert!(join.contains("&consent&autostart&webcam&cleanoutput&hideheader&noheader&transparent"));
         assert!(view.contains("view=${encodeURIComponent(id)}"));
         for page in [host, join, view] {
             assert!(!page.contains("OBS.Ninja"));

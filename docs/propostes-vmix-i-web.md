@@ -160,15 +160,45 @@ Ordre d'ús:
 
 ```text
 litscast remote-camera --port 8787
-litscast remote-camera --port 8787 --public-url http://192.168.0.10:8787
+litscast remote-camera --port 8787 --public-url https://el-meu-tunel.example
 litscast remote-camera --vdo https://el-meu-obs-ninja.example
 ```
 
-La pàgina de configuració copia l'enllaç de l'invitat i l'adreça de la font
-Navegador. La font `browser` de Litscast ja pot carregar aquesta adreça; el
-vídeo apareix a l'escena quan l'invitat comparteix la càmera. Si l'adreça
-pública és `localhost` o `127.0.0.1`, la pàgina avisa que el mòbil no la podrà
-obrir i que cal posar la IP local o un túnel HTTPS.
+**HTTPS per a l'invitat:** per defecte l'adreça pública és
+`http://127.0.0.1:8787` i només funciona en aquest ordinador. Per convidar un
+mòbil o un altre ordinador cal una adreça HTTPS que arribi al servidor local
+(per exemple un túnel com Cloudflare Tunnel o ngrok) passada amb
+`--public-url https://...`. Amb `http://192.168.x.x` el navegador de l'invitat
+no dona accés a càmera ni micròfon: OBS Ninja falla amb
+`navigator.mediaDevices not found` perquè no és un context segur. L'adreça de
+la font Navegador i la vista prèvia fan servir sempre `location.origin`
+(`http://127.0.0.1:8787` si obres la configuració des d'aquest ordinador), de
+manera que la font Navegador de Litscast funciona en local sense túnel.
+
+La pàgina de configuració copia l'enllaç de l'invitat (amb `--public-url`) i
+l'adreça de la font Navegador (amb `location.origin`). La font `browser` de
+Litscast carrega aquesta adreça i el vídeo apareix a l'escena quan l'invitat
+comparteix la càmera. Si l'adreça pública és local, la pàgina avisa que cal un
+túnel HTTPS; si és HTTP no local, avisa que el navegador bloquejarà càmera i
+micròfon.
+
+**Com funciona amb OBS Ninja de veritat:**
+
+- L'enllaç de l'invitat obre `/join?...`, que incrusta OBS Ninja amb
+  `push=<sala>&room=<sala>&password=<pw>&consent&autostart&webcam` i la
+  interfície tancada. Sense `autostart&webcam`, OBS Ninja es queda a la
+  pantalla «Join Room with Camera / Screenshare with Room».
+- La vista `/view?...` incrusta OBS Ninja amb
+  `view=<sala>&room=<sala>&password=<pw>&solo&cleanoutput&hideheader&noheader&transparent`
+  (i `noaudio` si és la vista prèvia). `room` és obligatori: si falta, el
+  visor no rep el vídeo d'un invitat que publica dins d'una sala.
+- La pàgina `/` té un iframe ocult de director d'OBS Ninja
+  (`director=<sala>&password=<pw>&cleanoutput...`) i, en paral·lel, l'API
+  local `/api/command` + `/api/status` + `/api/room`. Els botons envien
+  l'ordre a OBS Ninja amb `postMessage` (`{action:'mic'|'camera'|'hangup',
+  target:<sala>, value}`) i també a la pàgina `/join`, que actualitza la seva
+  màscara. Així el silenciament i l'aturada de càmera són ordres reals del
+  director d'OBS Ninja, no només un canvi visual.
 
 **Fase 2 (controls de l'amfitrió, feta a la màscara):** la pàgina `/` té una
 secció «Controls de l'amfitrió» amb el botó per silenciar o activar el
@@ -178,17 +208,44 @@ l'invitat. Quan l'invitat comparteix, la seva pàgina `/join` informa cada
 l'amfitrió; l'amfitrió consulta l'estat a `/api/status` i envia ordres amb
 `POST /api/command`. Les ordres es guarden per sala i només s'accepten amb la
 contrasenya de la sala. Si l'amfitrió expulsa l'invitat, la pàgina de
-l'invitat atura la càmera i ja no deixa tornar a compartir en aquella sala.
+l'invitat atura la càmera, tanca el marc d'OBS Ninja i ja no deixa tornar a
+compartir en aquella sala.
 
-Provat amb tests locals (`cargo test -p litscast-cli remote_camera::tests`):
-generació d'adreces amb la interfície tancada, pàgines amb la mascara de
-Litscast sense text visible d'OBS Ninja, servidor amb les rutes i el 404, i
-ordres de l'amfitrió (micròfon, càmera i expulsió) que arriben a la pàgina de
-l'invitat, estat de l'invitat i contrasenya incorrecta. També s'ha comprovat
-que el JavaScript de les tres pàgines és vàlid amb `node --check`. Falta
-provar-ho amb un invitat real i un servei d'OBS Ninja real, i amb HTTPS si
-l'invitat és fora de la xarxa local (caldrà un túnel o allotjar la mascara en
-un servidor amb certificat). Els botons envien ordres a la pàgina de
-l'invitat, que al seu torn parla amb el navegador d'OBS Ninja incrustat; no
-s'ha provat encara que OBS Ninja apliqui el silenciament i l'aturada de
-càmera remots amb un invitat real.
+**Provat de veritat (Chrome headless amb càmera i micròfon falsos, OBS Ninja
+real, 30/12/2026):**
+
+- Invitat a `/join`: OBS Ninja publica a la sala; estat
+  «Connectat amb Litscast. La càmera s'està enviant.» i pista de vídeo
+  1920×1080 en directe.
+- Silenciar: la pista d'àudio de l'invitat passa a `enabled:false`; les dues
+  màscares mostren «Micròfon silenciat». Activar-la torna a `enabled:true`.
+- Aturar càmera: la pista de vídeo passa a `enabled:false`; les màscares
+  mostren «Càmera: aturada». Activar-la torna a `enabled:true`.
+- Expulsar: l'amfitrió mostra «Has expulsat l'invitat…», l'invitat mostra
+  «Has estat expulsat per l'amfitrió.», el botó de començar queda desactivat,
+  el marc passa a `about:blank` i la pista deixa d'existir.
+- Vista `/view` (i vista prèvia): el visor d'OBS Ninja rep el vídeo real de
+  l'invitat (element `<video>` amb pista de vídeo en directe).
+
+També s'ha provat al programa natiu (Litscast 0.0.17 portable, Windows):
+Afegir font → Browser amb l'adreça de `/view` mostra el vídeo de l'invitat a
+l'escena; amb «Control audio» activat, la font apareix al mesclador amb nivell
+de so. La càmera i el micròfon eren els falsos de Chrome (patró verd amb hora);
+no s'ha provat amb una càmera física real ni amb un mòbil per HTTPS.
+
+**Què està integrat i què no:** el programa natiu 0.0.17 **no** té encara cap
+pantalla ni botó de càmera remota: els controls d'amfitrió viuen a la pàgina
+`/` que serveix `litscast remote-camera`, i al programa natiu només cal afegir
+la font Browser amb l'adreça de `/view`. La màscara no és cap web externa: el
+mateix CLI la serveix en local. Per a un invitat fora d'aquest ordinador cal
+exposar aquest servidor amb HTTPS (túnel o servidor amb certificat); la web
+estàtica de Vercel no substitueix aquesta màscara dinàmica ni l'API local.
+
+**WebGL en fred (web):** `website/public/boot.js` ara reintenta sol fins a 2
+vegades quan l'arrencada WebGL falla per `WebGL2 shader compilation timed out`
+(o per un `runegpufallback` no aturat), amb comptador a `sessionStorage`
+(`litscast:webgl-retry`). Comprovat amb un perfil nou de Chrome amb GPU: el
+primer intent va donar «Slow connection» i als ~61 s el timeout de shaders; la
+pàgina va mostrar «Recuperant la vista», es va recarregar sola i va quedar
+llesta ~4 s després (uns 82 s en total), sense quedar-se a «Preview
+unavailable».
