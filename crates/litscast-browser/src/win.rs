@@ -97,6 +97,9 @@ const RUNTIME_LINK: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 /// The script that routes a page's sound to `litscastAudio` (shared with
 /// the macOS and Linux browser sources).
 const AUDIO_SCRIPT: &str = include_str!("audio.js");
+/// The Litscast skin that hides VDO.Ninja's branding and theme in the
+/// control room window.
+const CONTROL_ROOM_MASK: &str = include_str!("control_room.js");
 /// How long WebView2 may take to start its browser and the page's view.
 const START: Duration = Duration::from_secs(30);
 /// While a page loads or shows a still picture (no new pictures), how often
@@ -2376,6 +2379,18 @@ fn control_room(url: &str) -> i32 {
             &ScriptDialogOpeningEventHandler::create(Box::new(|_, _| Ok(()))),
             &mut token,
         );
+        let script = HSTRING::from(CONTROL_ROOM_MASK);
+        let target = webview.clone();
+        if let Err(error) = AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| unsafe {
+                target
+                    .AddScriptToExecuteOnDocumentCreated(&script, &handler)
+                    .map_err(webview2_com::Error::WindowsError)
+            }),
+            Box::new(|result, _id| result),
+        ) {
+            eprintln!("adding the control room mask: {error:?}");
+        }
         let _ = webview.Navigate(&HSTRING::from(url));
     }
     ROOM_CONTROLLER.with(|cell| *cell.borrow_mut() = Some(controller));
@@ -2406,7 +2421,7 @@ fn room_window() -> Result<HWND, String> {
         CreateWindowExW(
             Default::default(),
             w!("LitscastControlRoom"),
-            w!("Litscast · Sala de control VDO.Ninja"),
+            w!("Litscast · Sala de control"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             140,
             90,

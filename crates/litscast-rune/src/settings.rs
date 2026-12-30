@@ -469,9 +469,14 @@ fn apply(s: &mut App, close: bool) {
             return;
         }
         if !ok {
-            s.settings.error = s.session.last_refusal.take().unwrap_or_else(|| {
-                "El motor no ha pogut aplicar aquests ajustos. Els teus canvis continuen aquí.".into()
-            });
+            let cause = s
+                .session
+                .last_refusal
+                .take()
+                .unwrap_or_else(|| "el motor no ha respost".into());
+            s.settings.error = format!(
+                "El motor no ha pogut desar la configuració. Causa: {cause}. Els teus canvis continuen aquí."
+            );
             return;
         }
         apply_preferences(s);

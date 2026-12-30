@@ -263,11 +263,15 @@ fn key_action(s: &mut App, remove: bool) {
     s.call(method, move |s, result| {
         let error = result.as_ref().err().map(|err| {
             if err.is_stale() {
-                "La configuració ha canviat. Torna a obrir Configuració i comprova el destí.".to_owned()
+                format!(
+                    "La configuració ha canviat. Torna a obrir Configuració i comprova el destí. Causa: {}",
+                    err.message
+                )
             } else {
                 format!(
-                    "No s’ha pogut actualitzar la clau de retransmissió a {} del motor.",
-                    engine::words().credential_store
+                    "No s’ha pogut desar la clau de retransmissió a {} del motor. Causa: {}",
+                    engine::words().credential_store,
+                    err.message
                 )
             }
         });
@@ -299,6 +303,23 @@ fn key_action(s: &mut App, remove: bool) {
             Some(message) => s.settings.error = message,
         }
     });
+}
+
+/// On es copia la clau de retransmissió de cada servei (panell web).
+fn dashboard(service: StreamService) -> Option<(&'static str, &'static str)> {
+    match service {
+        StreamService::Twitch => Some((
+            "https://dashboard.twitch.tv/settings/stream",
+            "Twitch",
+        )),
+        StreamService::Youtube => Some(("https://studio.youtube.com/", "YouTube")),
+        StreamService::Kick => Some(("https://dashboard.kick.com/", "Kick")),
+        StreamService::Facebook => Some((
+            "https://www.facebook.com/live/producer",
+            "Facebook",
+        )),
+        StreamService::Custom => None,
+    }
 }
 
 fn key_row(d: &Draft, dest: &Destination, saved: bool) -> El {
@@ -376,10 +397,14 @@ pub(super) fn groups(s: &App, d: &Draft) -> Vec<Group> {
         let more = setting("Afegeix un destí", services());
         rows.push(at("stream/destinations", more).lead());
     }
-    let mut places = Group::new("Destins", rows).hint(format!(
-        "Les claus de retransmissió es desen a {} alhora.",
-        engine::words().credential_store
-    ));
+    let mut places = Group::new("Destins", rows)
+        .hint(format!(
+            "Les claus de retransmissió es desen a {} alhora.",
+            engine::words().credential_store
+        ))
+        .hint(
+            "Per a TikTok, tria Personalitzat i posa-hi l’adreça i la clau de TikTok LIVE Studio (cal un llenç vertical 9:16 per al directe).",
+        );
     if live {
         places = places.hint("Els altres canvis s’apliquen la propera vegada que iniciïs una retransmissió.");
     }
@@ -513,6 +538,16 @@ fn destination(
                 ),
             );
         }
+        if let Some((url, label)) = dashboard(service) {
+            let id = dest.id.clone();
+            key.push(
+                band().justify_end().child(kit::quiet(
+                    format!("settings/key/open/{id}"),
+                    format!("Obre el panell de {label} per copiar la clau"),
+                    move |_s| crate::remote_camera::open_external(url),
+                )),
+            );
+        }
         rows.push(at("stream/key", bands(key)));
     } else {
         let why = if service.requires_tls() {
@@ -635,6 +670,20 @@ fn output(d: &Draft, stream: &StreamSettings) -> Group {
         },
     );
     let size = resolution(d, false, stream.width, stream.height);
+    let wizard = band()
+        .child(
+            kit::muted(
+                "L’auxiliar analitza l’ordinador i la connexió i recomana bitrate, resolució i fps.",
+            )
+            .wrap()
+            .shrink()
+            .grow(1.0),
+        )
+        .child(kit::button(
+            "settings/stream/wizard",
+            "Auxiliar de configuració automàtica…",
+            crate::wizard::open,
+        ));
     let group = Group::new(
         "Sortida",
         [
@@ -649,6 +698,7 @@ fn output(d: &Draft, stream: &StreamSettings) -> Group {
                 setting("Interval de fotograma clau", units(keyframe, "s")),
             ),
             at("stream/size", bands(size)),
+            at("stream/wizard", wizard),
         ],
     );
     let Some(canvas) = d.setup.canvas_of(d.broadcast.canvas) else {

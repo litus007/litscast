@@ -548,9 +548,11 @@ fn select_display<'a>(displays: &'a [DisplayInfo], name: &str) -> Result<&'a Dis
 
 /// One window, matching the documented WindowSource contract (as macOS):
 /// app is the program's name, file name or full path, or part of its name;
-/// title is part of the window's title; both ignore case. The largest match
-/// wins; equal areas prefer an exact title, then the lowest handle, so the
-/// pick is deterministic.
+/// title is part of the window's title; both ignore case. Titles are a
+/// preference: a browser tab changes its title constantly, so when no window
+/// of the app matches the saved title, the largest window of that app is used
+/// instead of failing. Equal areas prefer an exact title, then the lowest
+/// handle, so the pick is deterministic.
 fn find_window<'a>(
     windows: &'a [WindowInfo],
     app: &str,
@@ -581,31 +583,34 @@ fn find_window<'a>(
         );
     }
     let lowered = |w: &WindowInfo| w.title.as_deref().map(str::to_lowercase);
-    let best = by_app
+    let titled: Vec<&WindowInfo> = by_app
         .iter()
+        .copied()
         .filter(|w| {
             wanted
                 .as_ref()
                 .is_none_or(|t| lowered(w).is_some_and(|wt| wt.contains(t)))
         })
-        .max_by_key(|w| {
-            let exact = wanted
-                .as_ref()
-                .is_some_and(|t| lowered(w).is_some_and(|wt| wt == *t));
-            (
-                u64::from(w.width) * u64::from(w.height),
-                exact,
-                std::cmp::Reverse(w.hwnd),
-            )
-        });
-    match best {
-        Some(window) => Ok(*window),
-        None => bail!(
-            "screen.title: no window of {app:?} titled {:?}; its windows: {}",
-            title.unwrap_or_default(),
-            choices(by_app.iter().map(|w| w.label()))
-        ),
-    }
+        .collect();
+    // A browser's title follows its active tab, so the saved title often no
+    // longer matches the same window. Prefer a title match; if there is none,
+    // keep capturing the app's largest window rather than failing.
+    let candidates = if titled.is_empty() {
+        by_app.clone()
+    } else {
+        titled
+    };
+    let best = candidates.into_iter().max_by_key(|w| {
+        let exact = wanted
+            .as_ref()
+            .is_some_and(|t| lowered(w).is_some_and(|wt| wt == *t));
+        (
+            u64::from(w.width) * u64::from(w.height),
+            exact,
+            std::cmp::Reverse(w.hwnd),
+        )
+    });
+    Ok(best.expect("by_app is not empty"))
 }
 
 /// Active displays with a stable identity: the monitor's device interface

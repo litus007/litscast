@@ -228,7 +228,7 @@ fn open_control_room(s: &mut App) {
     open_external(&url);
 }
 
-fn open_external(url: &str) {
+pub(crate) fn open_external(url: &str) {
     if url.is_empty() {
         return;
     }
@@ -320,6 +320,81 @@ fn select_quality(s: &mut App, quality: &str) {
 fn set_guest(s: &mut App, name: String) {
     s.remote_camera.guest = name;
     save(s);
+}
+
+/// Crea una escena nova amb la font Navegador de la càmera remota (o la
+/// reutilitza si ja existeix) i la posa en antena de seguida.
+fn new_scene_with_camera(s: &mut App) {
+    if !s.connected() || s.session.setup.is_none() {
+        s.remote_camera.note = "Esperant que el motor es torni a connectar.".into();
+        return;
+    }
+    let url = scene_url(s);
+    let setup = match s.session.setup.as_deref() {
+        Some(setup) => setup,
+        None => return,
+    };
+    let names: Vec<String> = setup
+        .scenes
+        .iter()
+        .map(|scene| model::scene_name(scene).to_owned())
+        .collect();
+    let scene_name = model::next_name("Càmera remota", names.iter().map(String::as_str));
+    let scene_id = model::new_id(&scene_name, model::taken_ids(setup));
+    let taken = model::taken_ids(setup);
+    let existing = current_source(s).map(str::to_owned);
+    let (source_id, new_source) = match existing {
+        Some(id) => (id, None),
+        None => {
+            let id = model::new_id(SOURCE_NAME, taken.iter().copied());
+            let source = json!({
+                "kind": "browser",
+                "id": id,
+                "name": SOURCE_NAME,
+                "url": url,
+                "width": 1280,
+                "height": 720,
+                "fps": 30,
+                "css": "body { background-color: rgba(0, 0, 0, 0); margin: 0px auto; overflow: hidden; }",
+                "control_audio": true,
+                "shutdown_when_hidden": false,
+                "refresh_when_shown": false,
+            });
+            (id, Some(source))
+        }
+    };
+    let width = 1280_i64;
+    let height = 720_i64;
+    let cw = i64::from(setup.canvas.width);
+    let ch = i64::from(setup.canvas.height);
+    let scale = 1.0_f64
+        .min(cw as f64 / width as f64)
+        .min(ch as f64 / height as f64);
+    let item = json!({
+        "source": source_id,
+        "rect": {"x": (cw - width) / 2, "y": (ch - height) / 2, "width": width, "height": height},
+        "fit": "none",
+        "style": {"transform": {"scale": scale}},
+    });
+    let scene = json!({"id": scene_id, "name": scene_name, "items": [item]});
+    let mut patch = json!({"scenes": [scene]});
+    if let Some(source) = new_source {
+        patch["sources"] = json!([source]);
+    }
+    let mut audio = setup.recording.program.audio.clone();
+    if !audio.iter().any(|id| id == &source_id) {
+        audio.push(source_id.clone());
+        patch["recording"] = json!({"program": {"audio": audio}});
+    }
+    s.remote_camera.source_id = Some(source_id);
+    let target = scene_id;
+    let label = scene_name;
+    s.edit_then(patch, move |s, ok| {
+        if ok {
+            s.remote_camera.note = format!("S’ha creat l’escena «{label}» amb la càmera remota.");
+            s.choose_scene(&target);
+        }
+    });
 }
 
 pub fn dialog(s: &App) -> Option<El> {
@@ -428,7 +503,7 @@ pub fn dialog(s: &App) -> Option<El> {
         ))
         .child(
             kit::muted(
-                "Obre la sala de control en una finestra de Litscast: hi tens totes les opcions de VDO.Ninja (convidats, escenes, micròfon, càmera, xat i gravació).",
+                "Obre la sala de control en una finestra de Litscast amb l’aspecte del programa: amaga la marca i el tema de VDO.Ninja i hi tens totes les seves opcions (convidats, escenes, micròfon, càmera, xat i gravació).",
             )
             .wrap(),
         )
@@ -473,17 +548,23 @@ pub fn dialog(s: &App) -> Option<El> {
                 .child(picture),
         );
         browser = browser.child(
-            row().gap(8.).child(kit::button(
-                "remote-camera/source-refresh",
-                "Actualitza la font",
-                |s| {
-                    let id = current_source(s).map(str::to_owned);
-                    if let Some(id) = id {
-                        let url = scene_url(s);
-                        sources::update_remote_camera_url(s, &id, &url);
-                    }
-                },
-            )),
+            row().gap(8.)
+                .child(kit::button(
+                    "remote-camera/source-refresh",
+                    "Actualitza la font",
+                    |s| {
+                        let id = current_source(s).map(str::to_owned);
+                        if let Some(id) = id {
+                            let url = scene_url(s);
+                            sources::update_remote_camera_url(s, &id, &url);
+                        }
+                    },
+                ))
+                .child(kit::primary(
+                    "remote-camera/scene-camera",
+                    "Crea una escena nova amb la càmera",
+                    new_scene_with_camera,
+                )),
         );
     } else {
         browser = browser.child(
@@ -561,10 +642,21 @@ mod tests {
         assert!(desk.rt.presented("remote-camera/invite").is_some());
         assert!(desk.rt.presented("remote-camera/control-url").is_some());
         assert!(desk.rt.presented("remote-camera/control-open").is_some());
+        assert!(desk.rt.presented("remote-camera/scene-camera").is_some());
         assert_eq!(
             target(&desk.rt.state).map(|(id, ..)| id),
-            Some(source_id),
+            Some(source_id.clone()),
             "the preview asks for the browser source's picture"
+        );
+        // A new scene with the remote camera is created in one click.
+        desk.rt.update(|s, _| new_scene_with_camera(s));
+        desk.settle();
+        let setup = desk.rt.state.session.setup.as_deref().expect("setup");
+        assert!(
+            setup.scenes.iter().filter(|scene| {
+                scene.items.iter().any(|item| item.source.as_deref() == Some(source_id.as_str()))
+            }).count() >= 2,
+            "the camera is also in a new scene"
         );
         // Close leaves the screen ready for the next open.
         desk.rt.update(|s, _| s.close_dialog());

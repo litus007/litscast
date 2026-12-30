@@ -301,6 +301,12 @@ const ENTRIES: &[Entry] = &[
     ),
     on(
         Page::Stream,
+        "stream/wizard",
+        "Auxiliar de configuració automàtica",
+        &["bitrate", "optimize", "upload", "resolució", "fps", "recomanació"],
+    ),
+    on(
+        Page::Stream,
         "stream/remove",
         "Elimina la configuració de retransmissió",
         &["desactiva", "delete", "disable", "reset"],
