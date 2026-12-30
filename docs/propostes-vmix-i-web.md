@@ -170,12 +170,25 @@ vídeo apareix a l'escena quan l'invitat comparteix la càmera. Si l'adreça
 pública és `localhost` o `127.0.0.1`, la pàgina avisa que el mòbil no la podrà
 obrir i que cal posar la IP local o un túnel HTTPS.
 
+**Fase 2 (controls de l'amfitrió, feta a la màscara):** la pàgina `/` té una
+secció «Controls de l'amfitrió» amb el botó per silenciar o activar el
+micròfon, el botó per aturar o activar la càmera i el botó per expulsar
+l'invitat. Quan l'invitat comparteix, la seva pàgina `/join` informa cada
+0,8 s de l'estat al servidor local (`/api/room`) i rep les ordres de
+l'amfitrió; l'amfitrió consulta l'estat a `/api/status` i envia ordres amb
+`POST /api/command`. Les ordres es guarden per sala i només s'accepten amb la
+contrasenya de la sala. Si l'amfitrió expulsa l'invitat, la pàgina de
+l'invitat atura la càmera i ja no deixa tornar a compartir en aquella sala.
+
 Provat amb tests locals (`cargo test -p litscast-cli remote_camera::tests`):
 generació d'adreces amb la interfície tancada, pàgines amb la mascara de
-Litscast sense text visible d'OBS Ninja, i servidor amb les rutes i el 404.
-També s'ha comprovat que el JavaScript de les tres pàgines és vàlid amb
-`node --check`. Falta provar-ho amb un invitat real i un servei d'OBS Ninja
-real, i amb HTTPS si l'invitat és fora de la xarxa local (caldrà un túnel o
-allotjar la mascara en un servidor amb certificat). El control des del panell
-de l'amfitrió (silenciar, canviar de càmera i expulsar l'invitat) encara no hi
-és: demana sales amb director d'OBS Ninja (fase 2).
+Litscast sense text visible d'OBS Ninja, servidor amb les rutes i el 404, i
+ordres de l'amfitrió (micròfon, càmera i expulsió) que arriben a la pàgina de
+l'invitat, estat de l'invitat i contrasenya incorrecta. També s'ha comprovat
+que el JavaScript de les tres pàgines és vàlid amb `node --check`. Falta
+provar-ho amb un invitat real i un servei d'OBS Ninja real, i amb HTTPS si
+l'invitat és fora de la xarxa local (caldrà un túnel o allotjar la mascara en
+un servidor amb certificat). Els botons envien ordres a la pàgina de
+l'invitat, que al seu torn parla amb el navegador d'OBS Ninja incrustat; no
+s'ha provat encara que OBS Ninja apliqui el silenciament i l'aturada de
+càmera remots amb un invitat real.

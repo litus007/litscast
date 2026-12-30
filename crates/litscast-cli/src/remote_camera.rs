@@ -6,10 +6,12 @@
 //! d'OBS Ninja amb la interfície tancada (`cleanoutput`, `hideheader`,
 //! `noheader`, `transparent`).
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use clap::Args;
@@ -34,6 +36,38 @@ pub struct RemoteCameraArgs {
 struct Config {
     base: String,
     vdo: String,
+    hub: Hub,
+}
+
+#[derive(Default)]
+struct Hub {
+    rooms: Mutex<HashMap<String, Room>>,
+}
+
+struct Room {
+    pw: String,
+    active: bool,
+    mic_on: bool,
+    cam_on: bool,
+    kicked: bool,
+    last_seen: Option<Instant>,
+    queue: Vec<(u64, &'static str)>,
+    next_seq: u64,
+}
+
+impl Room {
+    fn new(pw: String) -> Self {
+        Self {
+            pw,
+            active: false,
+            mic_on: true,
+            cam_on: true,
+            kicked: false,
+            last_seen: None,
+            queue: Vec::new(),
+            next_seq: 0,
+        }
+    }
 }
 
 pub fn run(args: RemoteCameraArgs) -> Result<ExitCode> {
@@ -46,7 +80,11 @@ pub fn run(args: RemoteCameraArgs) -> Result<ExitCode> {
         .map(|url| url.trim_end_matches('/').to_string())
         .or_else(|| local_ipv4().map(|ip| format!("http://{ip}:{port}")))
         .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
-    let config = Config { base, vdo };
+    let config = Config {
+        base,
+        vdo,
+        hub: Hub::default(),
+    };
     let local_url = format!("http://127.0.0.1:{port}/");
     println!("Màscara de càmera remota de Litscast (prototip)");
     println!("Obre la configuració al navegador: {local_url}");
@@ -86,10 +124,32 @@ fn handle(stream: &mut TcpStream, config: &Config) -> Result<()> {
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or_default();
     let target = parts.next().unwrap_or("/");
+    let (path, raw_query) = target.split_once('?').unwrap_or((target, ""));
+    let query = decode_query(raw_query);
+    match path {
+        "/api/command" => {
+            if method != "POST" {
+                return respond(stream, "405 Method Not Allowed", "text/plain; charset=utf-8", "Només POST");
+            }
+            return api_command(stream, config, &query);
+        }
+        "/api/room" => {
+            if method != "GET" {
+                return respond(stream, "405 Method Not Allowed", "text/plain; charset=utf-8", "Només GET");
+            }
+            return api_room(stream, config, &query);
+        }
+        "/api/status" => {
+            if method != "GET" {
+                return respond(stream, "405 Method Not Allowed", "text/plain; charset=utf-8", "Només GET");
+            }
+            return api_status(stream, config, &query);
+        }
+        _ => {}
+    }
     if method != "GET" && method != "HEAD" {
         return respond(stream, "405 Method Not Allowed", "text/plain; charset=utf-8", "Només GET");
     }
-    let (path, _query) = target.split_once('?').unwrap_or((target, ""));
     let (status, body) = match path {
         "/" | "/host" | "/index.html" => ("200 OK", render_page(HOST_HTML, config)),
         "/join" => ("200 OK", render_page(JOIN_HTML, config)),
@@ -99,6 +159,229 @@ fn handle(stream: &mut TcpStream, config: &Config) -> Result<()> {
     };
     let body = if method == "HEAD" { String::new() } else { body };
     respond(stream, status, "text/html; charset=utf-8", &body)
+}
+
+fn valid_room(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 30 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+fn valid_password(pw: &str) -> bool {
+    !pw.is_empty() && pw.len() <= 80
+}
+
+fn parse_action(value: &str) -> Option<&'static str> {
+    match value {
+        "mic_on" => Some("mic_on"),
+        "mic_off" => Some("mic_off"),
+        "cam_on" => Some("cam_on"),
+        "cam_off" => Some("cam_off"),
+        "cam_toggle" => Some("cam_toggle"),
+        "kick" => Some("kick"),
+        _ => None,
+    }
+}
+
+fn decode_query(query: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        map.insert(percent_decode(key), percent_decode(value));
+    }
+    map
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+                match hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+                    Some(byte) => {
+                        out.push(byte);
+                        i += 3;
+                    }
+                    None => {
+                        out.push(b'%');
+                        i += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn prune_rooms(rooms: &mut HashMap<String, Room>) {
+    rooms.retain(|_, room| {
+        room.last_seen
+            .map_or(true, |seen| seen.elapsed() < Duration::from_secs(3600))
+    });
+}
+
+fn api_command(stream: &mut TcpStream, config: &Config, query: &HashMap<String, String>) -> Result<()> {
+    let room_id = query.get("room").map(String::as_str).unwrap_or("");
+    let pw = query.get("pw").map(String::as_str).unwrap_or("");
+    let Some(action) = query.get("action").and_then(|value| parse_action(value)) else {
+        return respond(
+            stream,
+            "400 Bad Request",
+            "application/json; charset=utf-8",
+            r#"{"error":"action"}"#,
+        );
+    };
+    if !valid_room(room_id) || !valid_password(pw) {
+        return respond(
+            stream,
+            "400 Bad Request",
+            "application/json; charset=utf-8",
+            r#"{"error":"room"}"#,
+        );
+    }
+    let mut rooms = config
+        .hub
+        .rooms
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    prune_rooms(&mut rooms);
+    let room = rooms
+        .entry(room_id.to_string())
+        .or_insert_with(|| Room::new(pw.to_string()));
+    if room.pw != pw {
+        return respond(
+            stream,
+            "403 Forbidden",
+            "application/json; charset=utf-8",
+            r#"{"error":"password"}"#,
+        );
+    }
+    room.next_seq += 1;
+    room.queue.push((room.next_seq, action));
+    if room.queue.len() > 32 {
+        room.queue.remove(0);
+    }
+    if action == "kick" {
+        room.kicked = true;
+    }
+    drop(rooms);
+    respond(stream, "200 OK", "application/json; charset=utf-8", r#"{"ok":true}"#)
+}
+
+fn api_room(stream: &mut TcpStream, config: &Config, query: &HashMap<String, String>) -> Result<()> {
+    let room_id = query.get("room").map(String::as_str).unwrap_or("");
+    let pw = query.get("pw").map(String::as_str).unwrap_or("");
+    if !valid_room(room_id) || !valid_password(pw) {
+        return respond(
+            stream,
+            "400 Bad Request",
+            "application/json; charset=utf-8",
+            r#"{"error":"room"}"#,
+        );
+    }
+    let since: u64 = query
+        .get("since")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let active = query.get("active").is_some_and(|value| value == "1");
+    let mic_on = query.get("mic").map_or(true, |value| value != "0");
+    let cam_on = query.get("cam").map_or(true, |value| value != "0");
+    let mut rooms = config
+        .hub
+        .rooms
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    prune_rooms(&mut rooms);
+    let room = rooms
+        .entry(room_id.to_string())
+        .or_insert_with(|| Room::new(pw.to_string()));
+    if room.pw != pw {
+        return respond(
+            stream,
+            "403 Forbidden",
+            "application/json; charset=utf-8",
+            r#"{"error":"password"}"#,
+        );
+    }
+    room.last_seen = Some(Instant::now());
+    if !room.kicked {
+        room.active = active;
+    }
+    room.mic_on = mic_on;
+    room.cam_on = cam_on;
+    let commands: Vec<serde_json::Value> = room
+        .queue
+        .iter()
+        .filter(|(seq, _)| *seq > since)
+        .map(|(seq, action)| serde_json::json!({"seq": seq, "action": action}))
+        .collect();
+    room.queue.retain(|(seq, _)| *seq > since);
+    let kicked = room.kicked;
+    drop(rooms);
+    let body = serde_json::json!({"commands": commands, "kicked": kicked}).to_string();
+    respond(stream, "200 OK", "application/json; charset=utf-8", &body)
+}
+
+fn api_status(stream: &mut TcpStream, config: &Config, query: &HashMap<String, String>) -> Result<()> {
+    let room_id = query.get("room").map(String::as_str).unwrap_or("");
+    let pw = query.get("pw").map(String::as_str).unwrap_or("");
+    if !valid_room(room_id) || !valid_password(pw) {
+        return respond(
+            stream,
+            "400 Bad Request",
+            "application/json; charset=utf-8",
+            r#"{"error":"room"}"#,
+        );
+    }
+    let rooms = config
+        .hub
+        .rooms
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (connected, active, kicked, mic_on, cam_on, pending) = match rooms.get(room_id) {
+        Some(room) if room.pw == pw => {
+            let fresh = room
+                .last_seen
+                .is_some_and(|seen| seen.elapsed() < Duration::from_secs(6));
+            (
+                room.active && fresh && !room.kicked,
+                room.active && fresh,
+                room.kicked,
+                room.mic_on,
+                room.cam_on,
+                room.queue.len(),
+            )
+        }
+        Some(_) => {
+            return respond(
+                stream,
+                "403 Forbidden",
+                "application/json; charset=utf-8",
+                r#"{"error":"password"}"#,
+            );
+        }
+        None => (false, false, false, true, true, 0),
+    };
+    drop(rooms);
+    let body = serde_json::json!({
+        "connected": connected,
+        "active": active,
+        "kicked": kicked,
+        "mic": mic_on,
+        "cam": cam_on,
+        "pending": pending,
+    })
+    .to_string();
+    respond(stream, "200 OK", "application/json; charset=utf-8", &body)
 }
 
 fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) -> Result<()> {
@@ -199,7 +482,7 @@ input:focus,select:focus{outline:2px solid #f5b942;outline-offset:1px}
 .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
 .field{margin-bottom:12px}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:6px}
 button{cursor:pointer;border:0;border-radius:10px;padding:12px 16px;font-size:15px;font-weight:700;background:#2a231c;color:#f4efe5}
-button:hover{filter:brightness(1.12)}button.primary{background:#f5b942;color:#1a1208}button.danger{background:#c94d4d;color:#fff}
+button:hover{filter:brightness(1.12)}button:disabled{opacity:.45;cursor:not-allowed;filter:none}button.primary{background:#f5b942;color:#1a1208}button.danger{background:#c94d4d;color:#fff}
 .hint{color:#b9ac9b;font-size:13px;line-height:1.45}.linkrow{display:flex;gap:8px;margin-top:6px}.linkrow input{font-size:13px}.linkrow button{white-space:nowrap;padding:10px 12px}
 .stage{position:relative;background:#000;border:1px solid #342a20;border-radius:14px;overflow:hidden;aspect-ratio:16/9;width:100%}
 .stage iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#000}
@@ -238,6 +521,12 @@ const HOST_HTML: &str = r##"<!doctype html>
 <div class="stage"><div class="empty" id="previewEmpty">Prem «Carrega la vista prèvia» per veure la càmera remota aquí mateix.</div><iframe id="previewFrame" allow="autoplay; fullscreen; camera; microphone" title="Vista prèvia de la càmera remota"></iframe></div>
 <div class="actions"><button id="loadPreview" class="primary">Carrega la vista prèvia</button><button id="stopPreview">Atura la vista prèvia</button></div>
 <p class="hint" id="previewStatus">La vista prèvia no porta so per evitar acoblament; la font Navegador de Litscast sí que el rep.</p>
+</section>
+<section class="card">
+<h2>3. Controls de l'amfitrió</h2>
+<p class="hint" id="guestState">Cap invitat connectat. Els controls s'activen quan l'invitat comença a compartir.</p>
+<div class="actions"><button id="micBtn" disabled>Silencia el micròfon</button><button id="camBtn" disabled>Atura la càmera</button><button id="kickBtn" class="danger" disabled>Expulsa l'invitat</button></div>
+<p class="hint" id="controlStatus">Les ordres arriben a la pàgina de l'invitat en un segon.</p>
 </section>
 </main>
 <script>
@@ -285,7 +574,64 @@ async function copy(input) {
   const old = input.value; input.value = 'Copiat!';
   setTimeout(() => { input.value = old; }, 900);
 }
-$('newRoom').onclick = () => { newRoom(); refreshLinks(); $('previewFrame').src = 'about:blank'; $('previewEmpty').style.display = 'grid'; };
+const hostState = { connected: false, mic: true, cam: true, kicked: false, timer: 0 };
+async function hostApi(path, extra = {}, method = 'GET') {
+  const qs = new URLSearchParams({ room: state.id, pw: state.pw, ...extra });
+  const res = await fetch(`${path}?${qs}`, { method, cache: 'no-store' });
+  if (!res.ok) throw new Error('api');
+  return res.json();
+}
+function renderControls() {
+  const on = hostState.connected && !hostState.kicked;
+  $('micBtn').disabled = !on;
+  $('camBtn').disabled = !on;
+  $('kickBtn').disabled = !on;
+  $('micBtn').textContent = hostState.mic ? 'Silencia el micròfon' : 'Activa el micròfon';
+  $('camBtn').textContent = hostState.cam ? 'Atura la càmera' : 'Activa la càmera';
+  if (hostState.kicked) {
+    $('guestState').textContent = "Has expulsat l'invitat. Fes servir una sala nova per convidar-ne un altre.";
+  } else if (!hostState.connected) {
+    $('guestState').textContent = "Cap invitat connectat. Els controls s'activen quan l'invitat comença a compartir.";
+  } else {
+    $('guestState').textContent = `Invitat connectat · Micròfon ${hostState.mic ? 'actiu' : 'silenciat'} · Càmera ${hostState.cam ? 'activa' : 'aturada'}`;
+  }
+}
+async function pollHost() {
+  try {
+    const data = await hostApi('/api/status');
+    hostState.connected = !!data.connected;
+    hostState.mic = data.mic !== false;
+    hostState.cam = data.cam !== false;
+    hostState.kicked = !!data.kicked;
+  } catch (e) {}
+  renderControls();
+  clearTimeout(hostState.timer);
+  hostState.timer = setTimeout(pollHost, 800);
+}
+async function sendAction(action) {
+  try { await hostApi('/api/command', { action }, 'POST'); } catch (e) {}
+  $('controlStatus').textContent = 'Ordre enviada.';
+  setTimeout(() => { $('controlStatus').textContent = 'Les ordres arriben a la pàgina de l\'invitat en un segon.'; }, 1200);
+}
+$('micBtn').onclick = () => sendAction(hostState.mic ? 'mic_off' : 'mic_on');
+$('camBtn').onclick = () => sendAction(hostState.cam ? 'cam_off' : 'cam_on');
+$('kickBtn').onclick = () => {
+  sendAction('kick');
+  $('previewFrame').src = 'about:blank';
+  $('previewEmpty').style.display = 'grid';
+  $('previewStatus').textContent = 'Invitat expulsat.';
+};
+$('newRoom').onclick = () => {
+  newRoom();
+  refreshLinks();
+  $('previewFrame').src = 'about:blank';
+  $('previewEmpty').style.display = 'grid';
+  hostState.connected = false;
+  hostState.mic = true;
+  hostState.cam = true;
+  hostState.kicked = false;
+  renderControls();
+};
 $('reload').onclick = refreshLinks;
 $('guest').oninput = refreshLinks;
 $('quality').onchange = refreshLinks;
@@ -305,6 +651,8 @@ $('stopPreview').onclick = () => {
 newRoom();
 $('base').value = DEFAULT_BASE;
 refreshLinks();
+renderControls();
+pollHost();
 </script>
 </body></html>"##;
 
@@ -329,8 +677,21 @@ const $ = s => document.getElementById(s);
 const frameOrigin = new URL(VDO).origin;
 let micOn = true;
 let camOn = true;
+let active = false;
+let kicked = false;
+let since = 0;
 function shareControls(show) {
   $('shareControls').style.display = show ? 'flex' : 'none';
+}
+function setMic(on) {
+  micOn = on;
+  if (active) sendCommand({ mic: on });
+  $('micBtn').textContent = on ? 'Micròfon: actiu' : 'Micròfon: silenciat';
+}
+function setCam(on) {
+  camOn = on;
+  if (active) sendCommand({ camera: on });
+  $('camBtn').textContent = on ? 'Càmera: activa' : 'Càmera: aturada';
 }
 function resetToggles() {
   micOn = true;
@@ -344,6 +705,7 @@ function pushUrl() {
   return `${VDO}/?${q}`;
 }
 function stop() {
+  active = false;
   $('frame').src = 'about:blank';
   $('start').style.display = '';
   $('stop').style.display = 'none';
@@ -367,19 +729,53 @@ if (!/^[A-Za-z0-9]{1,30}$/.test(id)) {
     $('start').style.display = 'none';
     $('stop').style.display = '';
     shareControls(true);
+    active = true;
     $('status').textContent = 'Demanant permís per a la càmera i el micròfon…';
   };
   $('stop').onclick = stop;
-  $('micBtn').onclick = () => {
-    micOn = !micOn;
-    sendCommand({ mic: micOn });
-    $('micBtn').textContent = micOn ? 'Micròfon: actiu' : 'Micròfon: silenciat';
-  };
-  $('camBtn').onclick = () => {
-    camOn = !camOn;
-    sendCommand({ camera: camOn });
-    $('camBtn').textContent = camOn ? 'Càmera: activa' : 'Càmera: aturada';
-  };
+  $('micBtn').onclick = () => setMic(!micOn);
+  $('camBtn').onclick = () => setCam(!camOn);
+  function applyAction(action) {
+    if (action === 'kick') {
+      kicked = true;
+      active = false;
+      stop();
+      $('start').disabled = true;
+      $('empty').style.display = 'grid';
+      $('empty').textContent = "L'amfitrió t'ha tret de la sessió. Pots tancar aquesta pàgina.";
+      $('status').textContent = "Has estat expulsat per l'amfitrió.";
+      return;
+    }
+    if (action === 'mic_on' || action === 'mic_off') {
+      setMic(action === 'mic_on');
+      $('status').textContent = action === 'mic_on'
+        ? "L'amfitrió ha activat el micròfon."
+        : "L'amfitrió ha silenciat el micròfon.";
+    } else if (action === 'cam_on' || action === 'cam_off') {
+      setCam(action === 'cam_on');
+      $('status').textContent = action === 'cam_on'
+        ? "L'amfitrió ha activat la càmera."
+        : "L'amfitrió ha aturat la càmera.";
+    } else if (action === 'cam_toggle') {
+      setCam(!camOn);
+    }
+  }
+  async function poll() {
+    if (kicked) return;
+    try {
+      const qs = new URLSearchParams({ room: id, pw, since: String(since), active: active ? '1' : '0', mic: micOn ? '1' : '0', cam: camOn ? '1' : '0' });
+      const res = await fetch(`/api/room?${qs}`, { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        for (const command of data.commands || []) {
+          since = Math.max(since, command.seq || 0);
+          applyAction(command.action);
+        }
+      }
+    } catch (e) {}
+    setTimeout(poll, 800);
+  }
+  poll();
   window.addEventListener('message', event => {
     if (event.source !== $('frame').contentWindow) return;
     if (!event.data || event.data.action !== 'push-connection') return;
@@ -431,7 +827,53 @@ mod tests {
         Config {
             base: "http://192.168.1.20:8787".into(),
             vdo: "https://vdo.ninja".into(),
+            hub: Hub::default(),
         }
+    }
+
+    fn spawn_server(config: Config) -> (String, Arc<AtomicBool>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = stop.clone();
+        thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            while !stop_thread.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = handle(&mut stream, &config);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), stop)
+    }
+
+    fn http_get(url: &str) -> String {
+        ureq::get(url)
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_to_string()
+            .unwrap()
+    }
+
+    fn http_post(base: &str, path: &str) -> String {
+        let host = base.trim_start_matches("http://");
+        let mut stream = TcpStream::connect(host).unwrap();
+        write!(
+            stream,
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
     }
 
     #[test]
@@ -480,39 +922,72 @@ mod tests {
 
     #[test]
     fn server_answers_mask_routes_and_404() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_thread = stop.clone();
-        thread::spawn(move || {
-            listener.set_nonblocking(true).unwrap();
-            while !stop_thread.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
-                        let _ = handle(&mut stream, &config());
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-        let base = format!("http://127.0.0.1:{port}");
+        let (base, stop) = spawn_server(config());
         for (path, needle) in [
             ("/", "Litscast · Càmera remota"),
             ("/join", "Comparteix la càmera"),
             ("/view", "Vista de càmera remota"),
             ("/health", "ok"),
         ] {
-            let body: String = ureq::get(&format!("{base}{path}")).call().unwrap().body_mut().read_to_string().unwrap();
+            let body = http_get(&format!("{base}{path}"));
             assert!(body.contains(needle), "{path}: {body}");
         }
         match ureq::get(&format!("{base}/missing")).call().unwrap_err() {
             ureq::Error::StatusCode(code) => assert_eq!(code, 404),
             other => panic!("expected 404, got {other:?}"),
         }
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn host_controls_reach_guest_and_status_is_reported() {
+        let (base, stop) = spawn_server(config());
+        let room = "litscastroom1";
+        let pw = "secret123456";
+        let guest = |since: u64, active: bool, mic: bool, cam: bool| {
+            http_get(&format!(
+                "{base}/api/room?room={room}&pw={pw}&since={since}&active={}&mic={}&cam={}",
+                u8::from(active),
+                u8::from(mic),
+                u8::from(cam)
+            ))
+        };
+
+        let body = guest(0, true, true, true);
+        assert!(body.contains("\"commands\":[]"), "{body}");
+
+        let status = http_get(&format!("{base}/api/status?room={room}&pw={pw}"));
+        assert!(status.contains("\"connected\":true"), "{status}");
+
+        let reply = http_post(&base, &format!("/api/command?room={room}&pw={pw}&action=mic_off"));
+        assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+        let reply = http_post(&base, &format!("/api/command?room={room}&pw={pw}&action=cam_off"));
+        assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+
+        let body = guest(0, true, false, false);
+        assert!(body.contains("\"action\":\"mic_off\""), "{body}");
+        assert!(body.contains("\"action\":\"cam_off\""), "{body}");
+        let status = http_get(&format!("{base}/api/status?room={room}&pw={pw}"));
+        assert!(status.contains("\"mic\":false"), "{status}");
+        assert!(status.contains("\"cam\":false"), "{status}");
+
+        let reply = http_post(&base, &format!("/api/command?room={room}&pw={pw}&action=kick"));
+        assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+        let status = http_get(&format!("{base}/api/status?room={room}&pw={pw}"));
+        assert!(status.contains("\"kicked\":true"), "{status}");
+        assert!(status.contains("\"connected\":false"), "{status}");
+        let body = guest(2, true, false, false);
+        assert!(body.contains("\"action\":\"kick\""), "{body}");
+
+        let wrong = ureq::get(&format!("{base}/api/status?room={room}&pw=wrong"))
+            .call()
+            .unwrap_err();
+        match wrong {
+            ureq::Error::StatusCode(code) => assert_eq!(code, 403),
+            other => panic!("expected 403, got {other:?}"),
+        }
+        let bad = http_post(&base, &format!("/api/command?room={room}&pw={pw}&action=nope"));
+        assert!(bad.starts_with("HTTP/1.1 400 Bad Request"), "{bad}");
         stop.store(true, Ordering::Relaxed);
     }
 }

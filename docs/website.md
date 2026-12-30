@@ -20,9 +20,16 @@ is not yet on `main`, so releases do not rebuild it automatically.
 with no build step: `framework: null`, `outputDirectory: website/public` and
 `cleanUrls: true`. The CSP, security headers and cache rules from `_headers`
 are repeated in `vercel.json` because Vercel ignores Cloudflare's `_headers`.
-Import `https://github.com/litus007/litscast` in Vercel and keep the root
-directory and the settings from `vercel.json`; do not run the `npm` scripts
-under `website/`, which are only for Cloudflare.
+The repository also holds the Rust app, the Android app and the docs, so
+Vercel's import screen sees a monorepo. To keep the project small and avoid
+wrong framework detection, import `https://github.com/litus007/litscast` and
+set **Root Directory** to `website/public`. That folder has its own
+`vercel.json` with the same headers and cache rules, so no build is needed.
+Do not run the `npm` scripts under `website/`, which are only for Cloudflare.
+
+If you keep the repository root as Root Directory instead, the root
+`vercel.json` already sets `outputDirectory: website/public`; `.vercelignore`
+keeps the other folders out of the upload.
 
 ### Cloudflare
 

@@ -1,0 +1,12 @@
+# Vercel deploys only the static site in website/public.
+# Keep the Rust workspace, Android app, docs and build output out of the upload.
+/crates/
+/android/
+/docs/
+/scripts/
+/changelog/
+/.github/
+/dist/
+/target/
+/.freebuff/
+/.cloud-attachments/
