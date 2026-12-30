@@ -888,7 +888,7 @@ pub fn status(s: &App) -> El {
             &name,
             crate::remote::open,
         )
-        .help("Choose engine"),
+        .help("Tria el motor"),
     );
     line
 }

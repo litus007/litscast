@@ -23,6 +23,7 @@ ctrlc = { version = "3", features = ["termination"] }
 litscast-client = { path = "../litscast-client" }
 litscast-discovery = { path = "../litscast-discovery" }
 litscast-protocol = { path = "../litscast-protocol" }
+litscast-remote-camera = { path = "../litscast-remote-camera" }
 rmcp = { version = "3.17.0", default-features = false, features = ["server", "macros", "transport-io"] }
 rquickjs = { version = "0.15.0", default-features = false, features = ["std", "futures"] }
 schemars = "1.2.2"

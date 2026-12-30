@@ -511,7 +511,7 @@ pub fn dialog(s: &App) -> Option<El> {
             s.library.problem.clear();
             reload(s);
         }))
-        .child(kit::primary("library:done", "Done", App::close_dialog));
+        .child(kit::primary("library:done", "Fet", App::close_dialog));
     Some(kit::sheet(
         "Perfils i col·leccions d’escenes",
         610.0,

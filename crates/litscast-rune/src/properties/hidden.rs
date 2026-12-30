@@ -185,7 +185,7 @@ pub(super) fn control(s: &App, mut body: El, d: &Devices) -> El {
     let running: Options = missing(&json!(d.apps).as_array().cloned().unwrap_or_default(), apps)
         .map(|app| (app.clone(), app["name"].as_str().unwrap_or_default().into()))
         .collect();
-    let prompt = json!("Choose an app…");
+    let prompt = json!("Tria una aplicació…");
     let mut pick = row().gap(8.).items_start().child(
         choice(s, "hide", "Amaga una aplicació", &prompt, running, |s, app| {
             add(&mut s.properties, app)

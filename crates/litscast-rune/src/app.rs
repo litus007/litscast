@@ -12,7 +12,7 @@ use rune::{Tx, Waker};
 use crate::{
     alerts, canvas, client, clock, controls, cover, cues, daemon::Link, desktop, diagnostics,
     engine, history, hotkeys, library, mixer, palette, preview, projectors, properties, remote,
-    scenes, session::Session, settings, shows, sources, wizard,
+    remote_camera, scenes, session::Session, settings, shows, sources, wizard,
 };
 
 /// Ask for a wake this soon to draw at the next refresh. Due before it at 60
@@ -91,6 +91,7 @@ pub struct App {
     pub properties: properties::State,
     pub settings: settings::State,
     pub remote: remote::State,
+    pub remote_camera: remote_camera::State,
     pub library: library::State,
     pub palette: palette::State,
     pub history: history::State,
@@ -308,6 +309,7 @@ fn pump(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= history::poll(s, now, tx);
     shows::poll(s, now, tx);
     changed |= remote::poll(s, now, tx);
+    changed |= remote_camera::poll(s, now, tx);
     changed |= hotkeys::poll(s, now, tx);
     changed |= wizard::poll(s, now, tx);
     changed |= palette::poll(s, now, tx);
@@ -332,6 +334,7 @@ fn pump(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     } else {
         let mut monitors = canvas::targets(s);
         monitors.extend(properties::target(s));
+        monitors.extend(remote_camera::target(s));
         if s.layout.preview.limit_fps {
             for (_, _, _, rate) in &mut monitors {
                 *rate = (*rate).min(30);

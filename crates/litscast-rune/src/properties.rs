@@ -648,7 +648,7 @@ pub fn dialog(s: &App) -> Option<El> {
     let heading = if only_item {
         "Edita la transformació"
     } else {
-        "Properties"
+        "Propietats de la font"
     };
     let mut body = col()
         .w_full()
@@ -665,9 +665,9 @@ pub fn dialog(s: &App) -> Option<El> {
             .center_y()
             .fill(kit::header());
         for (tab, title) in [
-            (Tab::Properties, "Properties"),
-            (Tab::Filters, "Filters"),
-            (Tab::Transform, "Transform"),
+            (Tab::Properties, "Propietats"),
+            (Tab::Filters, "Filtres"),
+            (Tab::Transform, "Transformació"),
         ] {
             if tab == Tab::Transform && p.item.is_none() {
                 continue;
@@ -704,7 +704,7 @@ pub fn dialog(s: &App) -> Option<El> {
         col()
             .grow(1.)
             .center()
-            .child(kit::muted("Applying changes…"))
+            .child(kit::muted("Aplicant els canvis…"))
     } else {
         match p.tab {
             Tab::Properties => scroll("properties/settings", fields::properties(s)),
@@ -727,7 +727,7 @@ pub fn dialog(s: &App) -> Option<El> {
         let defaults = match p.tab {
             Tab::Transform if p.item.as_ref().is_some_and(|i| !i.locked) => Some("Restaura la transformació"),
             Tab::Filters if p.filter.is_some() => Some("Restaura el filtre"),
-            Tab::Properties if p.has_defaults() => Some("Defaults"),
+            Tab::Properties if p.has_defaults() => Some("Valors per defecte"),
             _ => None,
         };
         if let Some(label) = defaults {
@@ -737,12 +737,12 @@ pub fn dialog(s: &App) -> Option<El> {
         }
         let dirty = p.dirty();
         if dirty {
-            footer = footer.child(kit::quiet("properties/revert", "Revert", reload));
+            footer = footer.child(kit::quiet("properties/revert", "Reverteix", reload));
         }
         footer =
             footer
                 .child(el().grow(1.))
-                .child(kit::button("properties/cancel", "Cancel", |s| {
+                .child(kit::button("properties/cancel", "Cancel·la", |s| {
                     s.close_dialog()
                 }));
         if dirty {
@@ -750,12 +750,12 @@ pub fn dialog(s: &App) -> Option<El> {
                 apply(s, Then::Stay)
             }));
         }
-        footer = footer.child(kit::primary("properties/ok", "OK", |s| {
+        footer = footer.child(kit::primary("properties/ok", "D’acord", |s| {
             apply(s, Then::Close)
         }));
     }
     Some(kit::sheet(
-        &format!("{heading} for “{name}”"),
+        &format!("{heading} de «{name}»"),
         width(s),
         body,
         footer,
@@ -828,7 +828,7 @@ fn choice(
         .map(|(_, name)| name.clone())
         .unwrap_or_else(|| {
             if current.is_null() {
-                "Choose…".into()
+                "Tria…".into()
             } else {
                 fields::text(current)
             }

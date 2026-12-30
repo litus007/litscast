@@ -1,0 +1,37 @@
+version = 1
+name = "Litscast test"
+
+[canvas]
+width = 1280
+height = 720
+fps = 30
+
+[[sources]]
+id = "bg"
+name = "Fons"
+kind = "color"
+color = "#112233"
+
+[[sources]]
+id = "camera"
+name = "Càmera"
+kind = "test_pattern"
+
+[[sources]]
+id = "mic"
+name = "Micròfon"
+kind = "microphone"
+
+[[scenes]]
+id = "main"
+name = "Principal"
+items = [
+  { source = "bg", rect = { x = 0, y = 0, width = 1280, height = 720 } },
+  { source = "camera", rect = { x = 320, y = 180, width = 640, height = 360 } },
+]
+
+[recording]
+folder = "recordings"
+
+[recording.program]
+encoder = { codec = "h264", quality = 70 }

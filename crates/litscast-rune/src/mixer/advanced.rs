@@ -609,7 +609,7 @@ pub(super) fn actions(s: &App) -> El {
         )
         .child(kit::button(
             "mixer:all",
-            "Advanced Audio Properties…",
+            "Propietats avançades d’àudio…",
             |s| s.open_dialog("mixer", ""),
         ));
     kit::sheet(

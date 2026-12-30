@@ -205,9 +205,9 @@ fn properties_fit_at_every_size() {
     let mut found = Vec::new();
     for source in &sources {
         let kind = source["kind"].as_str().unwrap();
-        for tab in ["Properties", "Filters", "Transform"] {
+        for tab in ["Propietats", "Filtres", "Transformació"] {
             // The tabs after the first are the same for every kind.
-            if tab != "Properties" && kind != "camera" {
+            if tab != "Propietats" && kind != "camera" {
                 continue;
             }
             found.extend(at_every_size(&format!("{tab} of a {kind}"), |desk| {

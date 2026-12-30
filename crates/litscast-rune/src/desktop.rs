@@ -15,7 +15,8 @@ use rune::{Color, Cx, El, Transition, col, row};
 
 use crate::{
     App, alerts, canvas, controls, cues, daemon::Link, diagnostics, history, hotkeys, kit, library,
-    mixer, palette, projectors, properties, remote, scenes, settings, shows, sources, wizard,
+    mixer, palette, projectors, properties, remote, remote_camera, scenes, settings, shows, sources,
+    wizard,
 };
 
 pub(crate) const QUIT_STALL_SECONDS: f64 = quit::STALL_SECONDS;
@@ -41,6 +42,7 @@ pub fn open_panel(s: &mut App, panel: &str) {
         "shows" => shows::open(s),
         "projectors" => projectors::open(s),
         "remote" => remote::open(s),
+        "remote-camera" => remote_camera::open(s),
         "scenes" | "add-scene" => scenes::add(s),
         "sources" | "add-source" => sources::add(s),
         "wizard" => wizard::open(s),
@@ -52,7 +54,7 @@ pub fn open_panel(s: &mut App, panel: &str) {
             } else if let Some(id) = panel.strip_prefix("settings:") {
                 settings::open_at(s, id);
             } else {
-                s.error(format!("Unknown panel: {panel}"));
+                s.error(format!("Panell desconegut: {panel}"));
             }
         }
     }
@@ -69,8 +71,8 @@ fn dialog(s: &App) -> Option<El> {
         let footer = row()
             .gap(6.)
             .justify_end()
-            .child(kit::button("cancel", "Cancel", App::close_dialog))
-            .child(kit::primary("confirm", "Confirm", |s| {
+            .child(kit::button("cancel", "Cancel·la", App::close_dialog))
+            .child(kit::primary("confirm", "Confirma", |s| {
                 if let Some(c) = s.confirmation.take() {
                     (c.action)(s);
                 }
@@ -91,6 +93,7 @@ fn dialog(s: &App) -> Option<El> {
         "mixer" => mixer::dialog(s),
         "wizard" => wizard::dialog(s),
         "remote" => remote::dialog(s),
+        "remote-camera" => remote_camera::dialog(s),
         "projectors" => projectors::dialog(s),
         "library" => library::dialog(s),
         "history" => history::dialog(s),
@@ -103,11 +106,11 @@ fn dialog(s: &App) -> Option<El> {
 
 fn connection(s: &App) -> El {
     let message = match s.session.link {
-        Some(Link::Failed) => "Couldn’t connect to the engine",
-        Some(Link::IdentityChanged) => "Engine identity changed",
-        Some(Link::Mismatch) => "Engine update required",
-        Some(Link::Disconnected) => "Reconnecting to the engine…",
-        _ => "Connecting to the engine…",
+        Some(Link::Failed) => "No s’ha pogut connectar amb el motor",
+        Some(Link::IdentityChanged) => "La identitat del motor ha canviat",
+        Some(Link::Mismatch) => "Cal actualitzar el motor",
+        Some(Link::Disconnected) => "Reconnectant amb el motor…",
+        _ => "Connectant amb el motor…",
     };
     let mut pane = col()
         .w_full()
@@ -162,9 +165,9 @@ fn workspace(s: &App, cx: &mut Cx<App>) -> El {
                     .w_full()
                     .center()
                     .gap(12.)
-                    .child(kit::title("Set up Litscast"))
-                    .child(kit::primary("setup", "Get Started", wizard::open))
-                    .child(kit::quiet("profiles", "Open Profile…", library::open)),
+                    .child(kit::title("Configura Litscast"))
+                    .child(kit::primary("setup", "Comença", wizard::open))
+                    .child(kit::quiet("profiles", "Obre un perfil…", library::open)),
             );
         }
     } else {

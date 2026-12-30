@@ -63,6 +63,41 @@ fn word(w: &str) -> &str {
 
 /// "line_height" → "Line height", "fps" → "Frame rate".
 pub fn humanize(name: &str) -> String {
+    let known = match name {
+        "control_audio" => Some("Controla l’àudio des de Litscast"),
+        "shutdown_when_hidden" => Some("Atura la pàgina quan no es vegi"),
+        "refresh_when_shown" => Some("Recarrega la pàgina en mostrar-la"),
+        "url" => Some("Adreça"),
+        "file" => Some("Fitxer"),
+        "width" => Some("Amplada"),
+        "height" => Some("Alçada"),
+        "fps" => Some("Fotogrames per segon"),
+        "css" => Some("CSS"),
+        "device" => Some("Dispositiu"),
+        "device_name" => Some("Nom del dispositiu"),
+        "device_model" => Some("Model del dispositiu"),
+        "display" => Some("Pantalla"),
+        "title" => Some("Títol"),
+        "app" => Some("Aplicació"),
+        "audio" => Some("Àudio"),
+        "filters" => Some("Filtres"),
+        "audio_filters" => Some("Filtres d’àudio"),
+        "text" => Some("Text"),
+        "font" => Some("Tipus de lletra"),
+        "font_size" => Some("Mida de la lletra"),
+        "color" => Some("Color"),
+        "background" => Some("Fons"),
+        "background_color" => Some("Color de fons"),
+        "name" => Some("Nom"),
+        "id" => Some("ID"),
+        "opacity" => Some("Opacitat"),
+        "visible" => Some("Visible"),
+        "none" => Some("Cap"),
+        _ => None,
+    };
+    if let Some(label) = known {
+        return label.to_string();
+    }
     let text = name.split('_').map(word).collect::<Vec<_>>().join(" ");
     let mut chars = text.chars();
     chars

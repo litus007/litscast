@@ -73,7 +73,7 @@ pub(super) fn entries(s: &App) -> Vec<El> {
             None,
             crate::sources::delete_selected,
         )
-        .help(format!("Remove {label}"))
+        .help(format!("Elimina {label}"))
         .hover_fill(kit::danger_color().alpha(0.15)),
     );
     items

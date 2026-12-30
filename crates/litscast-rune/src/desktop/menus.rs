@@ -5,7 +5,7 @@ use rune::{El, Key, KeyEvent, MenuItem, Tx, col, row};
 use crate::palette::Item;
 use crate::{
     App, canvas, cues, diagnostics, history, hotkeys, kit, library, mixer, palette, projectors,
-    properties, remote, scenes, settings, shows, sources, wizard,
+    properties, remote, remote_camera, scenes, settings, shows, sources, wizard,
 };
 
 pub(super) struct Entry {
@@ -324,6 +324,13 @@ const MENUS: &[Menu] = &[
                 "get started",
             ]),
             entry("Afegeix una pauta…", cues::open).also(&["timer", "schedule", "automatic scene switcher"]),
+            entry("Càmera remota…", remote_camera::open).also(&[
+                "remote camera",
+                "phone",
+                "mobile",
+                "invite",
+                "camera link",
+            ]),
             entry("Permisos…", |s| {
                 s.open_dialog("wizard:permissions", "")
             })

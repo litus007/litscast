@@ -1067,7 +1067,7 @@ pub fn dialog(s: &App) -> Option<El> {
     );
     footer = footer
         .child(el().grow(1.0))
-        .child(kit::button("history:close", "Close", App::close_dialog))
+        .child(kit::button("history:close", "Tanca", App::close_dialog))
         .child(if ready {
             restore_button
         } else {

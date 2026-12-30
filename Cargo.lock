@@ -3481,6 +3481,7 @@ dependencies = [
  "litscast-diagnostics",
  "litscast-discovery",
  "litscast-protocol",
+ "litscast-remote-camera",
  "litscast-surfaces",
  "rmcp",
  "rquickjs",
@@ -3768,6 +3769,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "litscast-remote-camera"
+version = "0.0.17"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "litscast-rune"
 version = "0.0.17"
 dependencies = [
@@ -3780,6 +3790,7 @@ dependencies = [
  "litscast-diagnostics",
  "litscast-discovery",
  "litscast-protocol",
+ "litscast-remote-camera",
  "mimalloc",
  "objc2 0.6.5",
  "rune",

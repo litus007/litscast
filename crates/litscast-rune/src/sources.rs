@@ -14,7 +14,7 @@ use litscast_protocol::{
     api::{Method, ScreenPickParams, SourceRun},
 };
 use rune::{El, Key, KeyEvent, Mods, Phase, Tx, col, el, row};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 type Scope = (CanvasId, String);
 
@@ -148,6 +148,58 @@ fn finish(s: &mut App, change: Value, selection: Option<String>, source: Option<
             }
         }
     });
+}
+
+/// Crea la font Navegador de la càmera remota a l'escena que s'edita, amb
+/// l'àudio a la mescla del programa. Torna el seu id.
+pub(crate) fn ensure_remote_camera(s: &mut App, name: &str, url: &str) -> Option<String> {
+    let setup = s.session.setup.as_deref()?;
+    if let Some(src) = setup.sources.iter().find(|src| {
+        matches!(src.kind, litscast_protocol::SourceKind::Browser(_))
+            && model::source_name(src) == name
+    }) {
+        return Some(src.id.clone());
+    }
+    let (setup, scene) = current(s)?;
+    let id = model::new_id(name, items::taken(s));
+    let source = json!({
+        "kind": "browser",
+        "id": id,
+        "name": name,
+        "url": url,
+        "width": 1280,
+        "height": 720,
+        "fps": 30,
+        "css": "body { background-color: rgba(0, 0, 0, 0); margin: 0px auto; overflow: hidden; }",
+        "control_audio": true,
+        "shutdown_when_hidden": false,
+        "refresh_when_shown": false,
+    });
+    let width = 1280_i64;
+    let height = 720_i64;
+    let cw = i64::from(setup.canvas.width);
+    let ch = i64::from(setup.canvas.height);
+    let scale = 1.0_f64
+        .min(cw as f64 / width as f64)
+        .min(ch as f64 / height as f64);
+    let item = json!({
+        "source": id,
+        "rect": {"x": (cw - width) / 2, "y": (ch - height) / 2, "width": width, "height": height},
+        "fit": "none",
+        "style": {"transform": {"scale": scale}},
+    });
+    let mut change = items::append(s, "", item)?;
+    change["sources"] = json!([source]);
+    let mut audio = setup.recording.program.audio.clone();
+    audio.push(id.clone());
+    change["recording"] = json!({"program": {"audio": audio}});
+    let _ = scene;
+    s.edit(change);
+    Some(id)
+}
+
+pub(crate) fn update_remote_camera_url(s: &mut App, id: &str, url: &str) {
+    s.edit(json!({"sources": [{"id": id, "url": url}]}));
 }
 
 /// For Search: what the rows of the scene being edited do, and every source's

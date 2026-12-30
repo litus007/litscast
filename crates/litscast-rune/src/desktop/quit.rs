@@ -197,7 +197,7 @@ pub fn prompt(s: &App) -> El {
         row()
             .gap(8.)
             .justify_end()
-            .child(kit::button("cancel", "Cancel", App::close_dialog))
+            .child(kit::button("cancel", "Cancel·la", App::close_dialog))
             .child(kit::button("keep-going", keep, |s| s.exit = true))
             .child(kit::primary("stop-quit", "Atura i tanca", |_| {}).on_press(
                 |s: &mut App, tx: &mut Tx| {

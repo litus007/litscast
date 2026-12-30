@@ -122,7 +122,7 @@ pub fn dialog(s: &App) -> Option<El> {
             .gap(8.0)
             .center_y()
             .justify_end()
-            .child(kit::primary("remote-done", "Done", |s| s.close_dialog()));
+            .child(kit::primary("remote-done", "Fet", |s| s.close_dialog()));
     Some(sheet(
         s,
         "Motors remots",
@@ -186,7 +186,7 @@ fn removal(
         return row()
             .center_y()
             .gap(4.0)
-            .child(kit::quiet("remote-cancel-removal", "Cancel", |s| {
+            .child(kit::quiet("remote-cancel-removal", "Cancel·la", |s| {
                 s.remote.confirm = None
             }))
             .child(
@@ -194,7 +194,7 @@ fn removal(
                     s.remote.confirm = None;
                     action(s);
                 })
-                .label(format!("Confirm {verb} {name}")),
+                .label(format!("Confirma que vols {verb} {name}")),
             );
     }
     kit::quiet(key.clone(), verb, move |s| {

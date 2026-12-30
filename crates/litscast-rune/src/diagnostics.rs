@@ -122,7 +122,7 @@ pub fn dialog(s: &App) -> Option<El> {
         .gap(8.0)
         .child(actions)
         .child(el().grow(1.0))
-        .child(kit::button("diagnostics/close", "Close", App::close_dialog));
+        .child(kit::button("diagnostics/close", "Tanca", App::close_dialog));
     Some(kit::sheet(
         "Diagnòstics",
         (s.width - 40.0).clamp(320.0, 740.0),

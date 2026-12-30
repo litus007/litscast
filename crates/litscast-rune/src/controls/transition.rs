@@ -177,7 +177,7 @@ pub fn transitions(s: &App) -> El {
     })
     .px(4.)
     .label(format!("Transition: {label}"))
-    .help("Choose a scene transition");
+    .help("Tria una transició d’escena");
     let gear = kit::icon("trans-props", "settings", "Transition properties", |s| {
         open(s, kind(s))
     });
@@ -258,7 +258,7 @@ pub fn actions(s: &App, out: &mut Vec<Item>) {
     out.push(
         Item::new(
             "transition/current/properties/open",
-            format!("{} Transition Properties…", name(now)),
+            format!("Propietats de la transició {}…", name(now)),
             HERE,
             |s| open(s, kind(s)),
         )
@@ -789,12 +789,12 @@ pub(super) fn properties(s: &App) -> El {
     }
     let footer = row()
         .gap(8.)
-        .child(kit::quiet("trans-reset", "Defaults", defaults))
-        .child(kit::button("trans-cancel", "Cancel", cancel))
-        .child(kit::primary("trans-apply", "OK", |s| apply(s, true)));
+        .child(kit::quiet("trans-reset", "Valors per defecte", defaults))
+        .child(kit::button("trans-cancel", "Cancel·la", cancel))
+        .child(kit::primary("trans-apply", "D’acord", |s| apply(s, true)));
     sheet(
         s,
-        &format!("{} Properties", name(k)),
+        &format!("Propietats de {}", name(k)),
         484.,
         enabled(body, !draft.saving),
         enabled(footer, !draft.saving),

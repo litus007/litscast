@@ -34,28 +34,28 @@ pub struct KindInfo {
 
 /// Every source kind, in the Add menu's order.
 pub const KINDS: &[KindInfo] = &[
-    kind("display", "Display Capture", "display"),
-    kind("window", "Window Capture", "window"),
-    kind("application", "Application Capture", "application"),
-    kind("camera", "Video Capture Device", "camera"),
-    kind("microphone", "Audio Input Capture", "mic"),
-    kind("system_audio", "Audio Output Capture", "speaker"),
+    kind("display", "Captura de pantalla", "display"),
+    kind("window", "Captura de finestra", "window"),
+    kind("application", "Captura d’aplicació", "application"),
+    kind("camera", "Dispositiu de captura de vídeo", "camera"),
+    kind("microphone", "Captura d’entrada d’àudio", "mic"),
+    kind("system_audio", "Captura de sortida d’àudio", "speaker"),
     kind(
         "application_audio",
-        "Application Audio Capture",
+        "Captura d’àudio d’aplicació",
         "app-audio",
     ),
-    kind("image", "Image", "image"),
-    kind("slideshow", "Image Slide Show", "slideshow"),
-    kind("media", "Media Source", "media"),
+    kind("image", "Imatge", "image"),
+    kind("slideshow", "Presentació d’imatges", "slideshow"),
+    kind("media", "Font multimèdia", "media"),
     kind("text", "Text", "text"),
-    kind("subtitle", "Subtitles", "subtitle"),
-    kind("browser", "Browser", "browser"),
-    kind("chat", "Chat", "chat"),
-    kind("color", "Color Source", "color"),
-    kind("test_pattern", "Test Pattern", "test-pattern"),
-    kind("tone", "Tone", "tone"),
-    kind("stream", "Stream", "broadcast"),
+    kind("subtitle", "Subtítols", "subtitle"),
+    kind("browser", "Navegador", "browser"),
+    kind("chat", "Xat", "chat"),
+    kind("color", "Font de color", "color"),
+    kind("test_pattern", "Patró de prova", "test-pattern"),
+    kind("tone", "To", "tone"),
+    kind("stream", "Retransmissió", "broadcast"),
 ];
 
 const fn kind(kind: &'static str, label: &'static str, icon: &'static str) -> KindInfo {
@@ -70,7 +70,7 @@ pub fn kind_info(kind: &str) -> KindInfo {
         .map(|k| KindInfo { ..*k })
         .unwrap_or(KindInfo {
             kind: "",
-            label: "Source",
+            label: "Font",
             icon: "box",
         })
 }

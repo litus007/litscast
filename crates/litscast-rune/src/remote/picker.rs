@@ -581,9 +581,9 @@ pub(super) fn pairing(s: &App) -> Option<El> {
         body = body.child(note(progress));
     }
     let cancel = if matches!(p.step, Step::Done { .. }) {
-        "Done"
+        "Fet"
     } else {
-        "Cancel"
+        "Cancel·la"
     };
     let footer = row()
         .center_y()

@@ -28,6 +28,7 @@ mod preview;
 mod projectors;
 mod properties;
 mod remote;
+mod remote_camera;
 mod scenes;
 mod settings;
 mod shows;
