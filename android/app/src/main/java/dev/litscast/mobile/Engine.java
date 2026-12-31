@@ -46,6 +46,7 @@ public final class Engine implements ConnectChecker {
     private volatile boolean dualCameraOpened;
     private volatile boolean dualCameraFailed;
     private volatile Camera2Source dualCameraSource;
+    private String lastUrl;
 
     private Engine() {
     }
@@ -83,6 +84,7 @@ public final class Engine implements ConnectChecker {
     public boolean prepareCamera(Context context, int width, int height, int bitrate, int fps, boolean dualCamera) {
         try {
             release();
+            lastUrl = null;
             camera = new Camera2Source(context);
             stream = new GenericStream(context, this, camera, new MicrophoneSource());
             prepared = stream.prepareVideo(width, height, bitrate, fps)
@@ -205,6 +207,7 @@ public final class Engine implements ConnectChecker {
     public boolean startStream(String url) {
         if (stream == null || !prepared || streaming) return false;
         try {
+            lastUrl = url;
             streaming = true;
             stream.startStream(url);
             reportStatus("Connectant amb el servidor…", true);
@@ -226,6 +229,24 @@ public final class Engine implements ConnectChecker {
             }
         }
         return was;
+    }
+
+    /**
+     * Torna a preparar la càmera amb la mida d'un gir (720×1280 vertical o
+     * 1280×720 apaïsat). Si ja s'estava retransmetent, atura, canvia la mida
+     * i torna a connectar tot sol.
+     */
+    public boolean rotateCamera(Context context, int width, int height, int bitrate, int fps,
+                                boolean dualCamera, TextureView preview) {
+        boolean live = streaming;
+        String url = lastUrl;
+        stopStream();
+        release();
+        boolean ok = prepareCamera(context, width, height, bitrate, fps, dualCamera);
+        if (!ok) return false;
+        if (preview != null && preview.isAvailable()) attachPreview(preview);
+        if (live && url != null && !url.isEmpty()) startStream(url);
+        return true;
     }
 
     public void release() {

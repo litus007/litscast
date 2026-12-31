@@ -22,7 +22,14 @@ L'aplicació té dues modalitats, triades amb els botons de dalt:
     càmera principal.
   - Retransmissió a Twitch, YouTube o qualsevol servidor RTMP/RTMPS.
   - Qualitat configurable: 1280×720, bits per segon i fotogrames per segon,
-    desats entre sessions.
+    desats entre sessions, amb perfils ràpids (Senzill, Alta, Vertical i
+    Estalvi).
+  - **Vertical automàtic:** amb l’opció activada, en tombar el mòbil el
+    directe de càmera passa sol a 720×1280 (9:16) i torna a 1280×720 en
+    posar-lo apaïsat. El directe es reconnecta tot sol; l’usuari no l’ha
+    d’aturar ni tornar a iniciar.
+  - **Mode estalvi:** baixa a 24 fps i 1800 kb/s per fer servir menys CPU i
+    dades.
   - **Xat del directe:** el botó «Xat» obre un panell amb el xat incrustat. Pots
     escriure el nom d'un canal de Twitch (obre el xat públic del canal) o una
     URL de xat (per exemple el xat d'un directe de YouTube). El canal es desa.

@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
@@ -57,6 +58,8 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
     private EditText fpsField;
     private CheckBox systemAudio;
     private CheckBox dualCamera;
+    private CheckBox autoVertical;
+    private boolean lastPortrait = false;
     private Button startButton;
     private Button flipButton;
     private TextView statusText;
@@ -387,6 +390,40 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
         LinearLayout.LayoutParams dualLp = Theme.matchWrap();
         dualLp.topMargin = dp(6);
         settingsPanel.addView(dualCamera, dualLp);
+
+        autoVertical = check("Vertical automàtic en tombar el mòbil (9:16)");
+        LinearLayout.LayoutParams avLp = Theme.matchWrap();
+        avLp.topMargin = dp(2);
+        settingsPanel.addView(autoVertical, avLp);
+
+        settingsPanel.addView(Theme.section(this, "Perfils"));
+        LinearLayout profiles = row();
+        Button simpleProfile = Theme.secondary(this, "Senzill");
+        simpleProfile.setOnClickListener(v -> applyProfile(4500, 30));
+        profiles.addView(simpleProfile, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button highProfile = Theme.secondary(this, "Alta");
+        highProfile.setOnClickListener(v -> applyProfile(6000, 30));
+        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        p2.setMargins(dp(6), 0, 0, 0);
+        profiles.addView(highProfile, p2);
+        Button verticalProfile = Theme.secondary(this, "Vertical");
+        verticalProfile.setOnClickListener(v -> {
+            autoVertical.setChecked(true);
+            bitrateField.setText("4500");
+            fpsField.setText("30");
+            toast("Vertical 9:16 activat: en tombar el mòbil, el directe passa sol a 720×1280.");
+        });
+        LinearLayout.LayoutParams p3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        p3.setMargins(dp(6), 0, 0, 0);
+        profiles.addView(verticalProfile, p3);
+        Button lowProfile = Theme.secondary(this, "Estalvi");
+        lowProfile.setOnClickListener(v -> applyProfile(1800, 24));
+        LinearLayout.LayoutParams p4 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        p4.setMargins(dp(6), 0, 0, 0);
+        profiles.addView(lowProfile, p4);
+        LinearLayout.LayoutParams profLp = Theme.matchWrap();
+        profLp.topMargin = dp(4);
+        settingsPanel.addView(profiles, profLp);
 
         settingsPanel.addView(Theme.section(this, "Destí"));
         settingsPanel.addView(Theme.label(this, "Adreça del servidor (RTMP o RTMPS)"));
@@ -1021,6 +1058,8 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
         fpsField.setText(String.valueOf(prefs.getInt("fps", 30)));
         systemAudio.setChecked(prefs.getBoolean("systemAudio", false));
         dualCamera.setChecked(prefs.getBoolean("dualCamera", false));
+        autoVertical.setChecked(prefs.getBoolean("autoVertical", true));
+        lastPortrait = isPortrait();
         if (prefs.getBoolean("modeScreen", false)) modeScreen.setChecked(true);
         chatField.setText(prefs.getString("chatSource", ""));
         hostField.setText(prefs.getString("pcHost", ""));
@@ -1036,6 +1075,7 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
                 .putInt("fps", parseInt(fpsField.getText().toString(), 30))
                 .putBoolean("systemAudio", systemAudio.isChecked())
                 .putBoolean("dualCamera", dualCamera.isChecked())
+                .putBoolean("autoVertical", autoVertical != null && autoVertical.isChecked())
                 .putBoolean("modeScreen", modeScreen.isChecked())
                 .apply();
     }
@@ -1169,16 +1209,54 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
         return parseInt(fpsField.getText().toString(), 30);
     }
 
+    private boolean isPortrait() {
+        return getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+    }
+
+    private boolean verticalNow() {
+        return autoVertical != null && autoVertical.isChecked() && isPortrait();
+    }
+
+    private void applyProfile(int kbps, int fps) {
+        bitrateField.setText(String.valueOf(kbps));
+        fpsField.setText(String.valueOf(fps));
+        toast("Perfil aplicat: " + kbps + " kb/s · " + fps + " fps");
+    }
+
     private Intent baseServiceIntent(String action) {
+        boolean vertical = modeCamera.isChecked() && verticalNow();
+        int width = vertical ? 720 : 1280;
+        int height = vertical ? 1280 : 720;
+        lastPortrait = isPortrait();
         return new Intent(this, StreamService.class)
                 .setAction(action)
                 .putExtra(StreamService.EXTRA_URL, urlField.getText().toString().trim())
-                .putExtra(StreamService.EXTRA_WIDTH, 1280)
-                .putExtra(StreamService.EXTRA_HEIGHT, 720)
+                .putExtra(StreamService.EXTRA_WIDTH, width)
+                .putExtra(StreamService.EXTRA_HEIGHT, height)
                 .putExtra(StreamService.EXTRA_BITRATE, bandwidth())
                 .putExtra(StreamService.EXTRA_FPS, frameRate())
                 .putExtra(StreamService.EXTRA_DUAL_CAMERA,
                         modeCamera.isChecked() && dualCamera.isChecked());
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        boolean portrait = newConfig.orientation == Configuration.ORIENTATION_PORTRAIT;
+        boolean changed = portrait != lastPortrait;
+        lastPortrait = portrait;
+        if (!changed || modeCamera == null || !modeCamera.isChecked()
+                || autoVertical == null || !autoVertical.isChecked()) {
+            return;
+        }
+        Engine engine = Engine.get();
+        if (!engine.isPrepared()) return;
+        savePrefs();
+        boolean live = streaming();
+        int width = portrait ? 720 : 1280;
+        int height = portrait ? 1280 : 720;
+        status(portrait ? "Canviant el directe a vertical (720×1280)…" : "Canviant el directe a apaïsat (1280×720)…", live);
+        engine.rotateCamera(this, width, height, bandwidth(), frameRate(), dualCamera.isChecked(), preview);
     }
 
     private void startCameraService() {
