@@ -25,6 +25,7 @@ MinVersion=10.0.19045
 DisableProgramGroupPage=yes
 DisableDirPage=yes
 UsePreviousAppDir=yes
+ShowLanguageDialog=no
 UninstallDisplayIcon={app}\litscast-ui.exe
 #ifdef IconFile
 ; The installer's own icon: the app's (crates/litscast-rune/windows/litscast.ico).
@@ -45,6 +46,10 @@ SignTool=Litscast
 SignedUninstaller=yes
 #endif
 
+[Languages]
+; Only Catalan is shipped, so the installer and uninstaller always speak it.
+Name: "catalan"; MessagesFile: "compiler:Languages\Catalan.isl"
+
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion notimestamp
 
@@ -52,7 +57,7 @@ Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion notimestamp
 Name: "{userprograms}\Litscast"; Filename: "{app}\litscast-ui.exe"; WorkingDir: "{app}"
 
 [Run]
-Filename: "{app}\litscast-ui.exe"; Description: "Open Litscast"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\litscast-ui.exe"; Description: "Obre Litscast"; Flags: nowait postinstall skipifsilent
 
 [Code]
 function CreateFile(FileName: String; DesiredAccess, ShareMode: LongWord;
@@ -155,7 +160,7 @@ begin
     archive to run an idle shutdown. }
   if not FilesInUse() then Exit;
   if not WaitForClientsToClose() then begin
-    Result := 'Close Litscast and any running Litscast CLI commands before installing. Setup never closes them for you.';
+    Result := 'Tanca Litscast i qualsevol ordre de la CLI de Litscast que estigui en marxa abans d''instal·lar. La instal·lació no tanca res per tu.';
     Exit;
   end;
   if not FilesInUse() then Exit;
@@ -164,11 +169,11 @@ begin
   ExtractTemporaryFiles('{app}\litscast.exe');
   ExtractTemporaryFiles('{app}\*.dll');
   if not StopIdleDaemon(ExpandConstant('{tmp}\') + '{app}\litscast.exe') then begin
-    Result := 'The recording engine is busy or could not be reached. Stop all Litscast work, then retry. No application files have been changed.';
+    Result := 'El motor de gravació està ocupat o no s''hi pot arribar. Atura tota la feina de Litscast i torna-ho a provar. No s''ha canviat cap fitxer de l''aplicació.';
     Exit;
   end;
   if not WaitForFilesToClose() then
-    Result := 'An Litscast executable or DLL is still in use. Close its clients, then retry. Setup never terminates a process.';
+    Result := 'Un executable o una DLL de Litscast encara està en ús. Tanca els seus clients i torna-ho a provar. La instal·lació no atura cap procés.';
 end;
 
 function InitializeUninstall(): Boolean;
@@ -181,7 +186,7 @@ begin
     if StopIdleDaemon(ExpandConstant('{app}\litscast.exe')) then
       Result := WaitForFilesToClose();
   if not Result then
-    SuppressibleMsgBox('Close Litscast and stop all recording, streaming, replay, camera and export work before uninstalling. The engine must accept an idle shutdown. Recordings and settings are kept.', mbError, MB_OK, IDOK);
+    SuppressibleMsgBox('Tanca Litscast i atura tota la gravació, retransmissió, repetició, càmera i exportació abans de desinstal·lar. El motor ha d''acceptar un tancament en repòs. Les gravacions i la configuració es conserven.', mbError, MB_OK, IDOK);
 end;
 
 { Registration is opt-in in Litscast. On confirmed uninstall, remove only
@@ -235,7 +240,7 @@ begin
   for Index := 1 to ParamCount do begin
     if (CompareText(ParamStr(Index), '/CLOSEAPPLICATIONS') = 0) or
        (CompareText(ParamStr(Index), '/FORCECLOSEAPPLICATIONS') = 0) then begin
-      SuppressibleMsgBox('Litscast Setup does not close applications. Stop your work and close Litscast yourself before installing.', mbError, MB_OK, IDOK);
+      SuppressibleMsgBox('La instal·lació de Litscast no tanca aplicacions. Atura la teva feina i tanca Litscast tu mateix abans d''instal·lar.', mbError, MB_OK, IDOK);
       Result := False;
       Exit;
     end;
@@ -245,6 +250,6 @@ begin
      (OldVersion > NewVersion) then begin
     Result := ExpandConstant('{param:ALLOWDOWNGRADE|0}') = '1';
     if not Result then
-      SuppressibleMsgBox('A newer Litscast is installed. To roll back deliberately, close Litscast and run the previous trusted installer with /ALLOWDOWNGRADE=1. Your recordings and settings are kept.', mbError, MB_OK, IDOK);
+      SuppressibleMsgBox('Hi ha una versió més nova de Litscast instal·lada. Per tornar enrere a propòsit, tanca Litscast i executa l''instal·lador anterior de confiança amb /ALLOWDOWNGRADE=1. Les gravacions i la configuració es conserven.', mbError, MB_OK, IDOK);
   end;
 end;
