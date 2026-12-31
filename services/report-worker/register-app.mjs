@@ -34,7 +34,7 @@ const server = createServer(async (req, res) => {
     return res.end();
   }
   const code = url.searchParams.get("code");
-  const response = await fetch(`https://api.github.com/app-manifests/${code}/conversions`, {
+  const response = await fetch(`https://api.github.com/app-manifests/${encodeURIComponent(code)}/conversions`, {
     method: "POST",
     headers: { Accept: "application/vnd.github+json", "User-Agent": "litscast-register-app" },
   });
@@ -56,5 +56,8 @@ const server = createServer(async (req, res) => {
 });
 server.listen(3999, "127.0.0.1", () => {
   console.log("Opening http://127.0.0.1:3999/ …");
-  execFile("open", ["http://127.0.0.1:3999/"]);
+  const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
+  const args = process.platform === "win32" ? ["/c", "start", "", "http://127.0.0.1:3999/"] : ["http://127.0.0.1:3999/"];
+  execFile(opener, args, () => {});
+  setTimeout(() => { console.error("timed out waiting for GitHub"); process.exit(1); }, 10 * 60 * 1000).unref();
 });

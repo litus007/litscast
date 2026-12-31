@@ -756,7 +756,14 @@ fn nothing(s: &App) -> El {
     if !page.problem.is_empty() {
         view.child(problem(page).max_w(460.0).center())
     } else if !page.loading {
-        view.child(kit::muted("Encara no hi ha historial"))
+        view.child(
+            kit::empty_state(
+                "history",
+                "Encara no hi ha historial",
+                "Cada canvi de configuració hi queda registrat i es pot desfer.",
+            )
+            .max_w(460.0),
+        )
     } else if s.now >= page.asked + PATIENCE {
         view.child(kit::muted("Llegint l’historial…"))
     } else {

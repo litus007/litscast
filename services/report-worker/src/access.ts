@@ -31,9 +31,10 @@ async function accessJwt(env: AccessEnv, jwt: string): Promise<boolean> {
   const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
   const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, decode(signature), new TextEncoder().encode(`${head}.${claims}`));
   if (!valid) return false;
-  const body = JSON.parse(new TextDecoder().decode(decode(claims))) as { aud?: string | string[]; iss?: string; exp?: number };
+  const body = JSON.parse(new TextDecoder().decode(decode(claims))) as { aud?: string | string[]; iss?: string; exp?: number; nbf?: number };
   const audiences = Array.isArray(body.aud) ? body.aud : [body.aud];
-  return body.iss === team && audiences.includes(env.ACCESS_AUD) && typeof body.exp === "number" && body.exp > Date.now() / 1000;
+  const now = Date.now() / 1000;
+  return body.iss === team && audiences.includes(env.ACCESS_AUD) && typeof body.exp === "number" && body.exp > now && (typeof body.nbf !== "number" || body.nbf <= now);
 }
 
 export async function maintainer(env: AccessEnv, request: Request): Promise<boolean> {

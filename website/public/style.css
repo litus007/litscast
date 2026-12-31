@@ -1,6 +1,7 @@
 @font-face {
   font-family: Litscast;
-  src: url("/media/litscast-sans.woff2") format("woff2");
+  /* Same URL the WASM demo requests, so the font downloads once (docs/website.md). */
+  src: url("/media/isocast-sans.woff2") format("woff2");
   font-weight: 400 600;
   font-display: swap;
 }

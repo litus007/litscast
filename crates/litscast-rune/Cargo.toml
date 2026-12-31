@@ -13,6 +13,7 @@ tooling = ["rune/tooling"]
 [dependencies]
 anyhow = "1.0.104"
 base64 = "0.22.1"
+getrandom = { version = "0.4", features = ["std"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 litscast-client = { path = "../litscast-client", features = ["shared"] }

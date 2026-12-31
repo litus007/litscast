@@ -5,7 +5,7 @@
 //! sources show.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -56,6 +56,42 @@ fn failed(message: impl Into<String>) -> RpcError {
         code: RpcError::FAILED,
         message: message.into(),
     }
+}
+
+/// Longest helper line kept. A caption is at most
+/// [`MAX_CAPTION_CHARS`] characters; this leaves room for multi-byte
+/// characters and a timestamp prefix, and anything past it is discarded
+/// up to the newline instead of being buffered without bound (a helper
+/// that never prints a newline must not grow litscastd's memory).
+const MAX_LINE_BYTES: usize = 8192;
+
+/// The next line from `reader`, at most [`MAX_LINE_BYTES`] bytes of it,
+/// with the rest of an over-long line skipped. `None` at end of input.
+fn next_line(reader: &mut BufReader<impl Read>) -> Option<String> {
+    let mut kept: Vec<u8> = Vec::new();
+    let mut skipping = false;
+    loop {
+        let chunk = match reader.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        if chunk.is_empty() {
+            break;
+        }
+        let end = chunk.iter().position(|byte| *byte == b'\n');
+        let take = end.map_or(chunk.len(), |at| at + 1);
+        if !skipping {
+            let room = MAX_LINE_BYTES.saturating_sub(kept.len());
+            kept.extend_from_slice(&chunk[..take.min(room)]);
+            skipping = take > room;
+        }
+        reader.consume(take);
+        if end.is_some() {
+            return Some(String::from_utf8_lossy(&kept).into_owned());
+        }
+    }
+    (!kept.is_empty()).then(|| String::from_utf8_lossy(&kept).into_owned())
 }
 
 /// Cut `text` to at most `max` characters, ending with `…` if cut.
@@ -157,7 +193,8 @@ impl Daemon {
             let _ = thread::Builder::new()
                 .name("transcribe-stderr".into())
                 .spawn(move || {
-                    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    let mut reader = BufReader::new(stderr);
+                    while let Some(line) = next_line(&mut reader) {
                         let line = line.trim();
                         if line.is_empty() {
                             continue;
@@ -176,7 +213,8 @@ impl Daemon {
                 .name("transcribe-captions".into())
                 .spawn(move || {
                     if let Some(stdout) = stdout {
-                        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                        let mut reader = BufReader::new(stdout);
+                        while let Some(line) = next_line(&mut reader) {
                             if stop.load(Ordering::SeqCst)
                                 || running.load(Ordering::SeqCst) != generation
                             {
@@ -186,12 +224,13 @@ impl Daemon {
                             if line.is_empty() {
                                 continue;
                             }
+                            let caption = short(line, MAX_CAPTION_CHARS);
                             let mut values = BTreeMap::new();
-                            values.insert(key.clone(), Value::String(line.to_string()));
+                            values.insert(key.clone(), Value::String(caption.clone()));
                             let _ = store.set(values, Some(false));
                             let mut current = status.lock();
                             current.captions += 1;
-                            current.last_caption = Some(short(line, MAX_CAPTION_CHARS));
+                            current.last_caption = Some(caption);
                         }
                     }
                     // A stopped run leaves the next run's caption and status.
@@ -270,6 +309,20 @@ mod tests {
     use litscast_protocol::Setup;
 
     use crate::LiveEngine;
+
+    #[test]
+    fn helper_lines_are_bounded_and_the_next_line_survives() {
+        let mut input = vec![b'x'; MAX_LINE_BYTES * 3];
+        input.push(b'\n');
+        input.extend_from_slice("segona línia\n".as_bytes());
+        input.extend_from_slice(b"no newline at end");
+        let mut reader = BufReader::new(std::io::Cursor::new(input));
+        let first = next_line(&mut reader).unwrap();
+        assert_eq!(first.len(), MAX_LINE_BYTES);
+        assert_eq!(next_line(&mut reader).unwrap(), "segona línia\n");
+        assert_eq!(next_line(&mut reader).unwrap(), "no newline at end");
+        assert_eq!(next_line(&mut reader), None);
+    }
 
     struct TestEngine(litscast_engine::record::Engine<crate::mic_watch::tests::FakeMicPlatform>);
 

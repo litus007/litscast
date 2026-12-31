@@ -670,9 +670,14 @@ pub fn dialog(s: &App) -> Option<El> {
         } else if s.shows.loading {
             empty
         } else {
-            empty.child(kit::muted(
-                "Encara no hi ha espectacles. Cada retransmissió o gravació es desa aquí.",
-            ))
+            empty.child(
+                kit::empty_state(
+                    "history",
+                    "Encara no hi ha espectacles",
+                    "Cada retransmissió o gravació es desa aquí, amb els seus capítols.",
+                )
+                .max_w(460.),
+            )
         }
     } else {
         row().w_full().min_h(0.).child(shows(s)).child(about(s))
@@ -695,5 +700,5 @@ pub fn dialog(s: &App) -> Option<El> {
         } else {
             button.disabled(true).inert().opacity(0.4)
         });
-    Some(kit::sheet("Past Shows", 860., body, footer))
+    Some(kit::sheet("Espectacles anteriors", 860., body, footer))
 }

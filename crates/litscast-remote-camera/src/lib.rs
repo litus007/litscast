@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
+use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -22,6 +22,13 @@ struct Config {
     hub: Hub,
 }
 
+/// Connections served at once; more are dropped.
+const MAX_CONNECTIONS: usize = 32;
+/// Rooms kept at once. Creating a room is unauthenticated (the first
+/// caller sets its password), so without a cap a flood of invented room
+/// names grows memory without bound and squats names.
+const MAX_ROOMS: usize = 64;
+
 #[derive(Default)]
 struct Hub {
     rooms: Mutex<HashMap<String, Room>>,
@@ -29,6 +36,7 @@ struct Hub {
 
 struct Room {
     pw: String,
+    created: Instant,
     active: bool,
     mic_on: bool,
     cam_on: bool,
@@ -42,6 +50,7 @@ impl Room {
     fn new(pw: String) -> Self {
         Self {
             pw,
+            created: Instant::now(),
             active: false,
             mic_on: true,
             cam_on: true,
@@ -89,14 +98,34 @@ impl RemoteCameraServer {
         std::thread::Builder::new()
             .name("litscast-remote-camera".into())
             .spawn(move || {
+                // One thread per connection, capped: a slow or silent
+                // client must not block the guest's polling behind it,
+                // and a flood must not spawn threads without bound.
+                let live = Arc::new(AtomicUsize::new(0));
                 loop {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
-                            let _ = stream.set_nonblocking(false);
-                            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-                            if let Err(error) = handle(&mut stream, &worker) {
-                                eprintln!("error en una petició: {error:#}");
+                            if live.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                                live.fetch_sub(1, Ordering::SeqCst);
+                                continue;
+                            }
+                            let worker = Arc::clone(&worker);
+                            let live_conn = Arc::clone(&live);
+                            let spawned = std::thread::Builder::new()
+                                .name("litscast-remote-camera-conn".into())
+                                .spawn(move || {
+                                    let _ = stream.set_nonblocking(false);
+                                    let _ = stream
+                                        .set_read_timeout(Some(Duration::from_secs(5)));
+                                    let _ = stream
+                                        .set_write_timeout(Some(Duration::from_secs(5)));
+                                    if let Err(error) = handle(&mut stream, &worker) {
+                                        eprintln!("error en una petició: {error:#}");
+                                    }
+                                    live_conn.fetch_sub(1, Ordering::SeqCst);
+                                });
+                            if spawned.is_err() {
+                                live.fetch_sub(1, Ordering::SeqCst);
                             }
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -155,7 +184,7 @@ impl RemoteCameraServer {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         match rooms.get(room_id) {
-            Some(room) if room.pw == pw => {
+            Some(room) if same_password(&room.pw, pw) => {
                 let fresh = room
                     .last_seen
                     .is_some_and(|seen| seen.elapsed() < Duration::from_secs(6));
@@ -185,13 +214,9 @@ impl RemoteCameraServer {
             .rooms
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        prune_rooms(&mut rooms);
-        let room = rooms
-            .entry(room_id.to_string())
-            .or_insert_with(|| Room::new(pw.to_string()));
-        if room.pw != pw {
+        let Some(room) = admit(&mut rooms, room_id, pw) else {
             return false;
-        }
+        };
         room.next_seq += 1;
         room.queue.push((room.next_seq, action));
         if room.queue.len() > 32 {
@@ -206,38 +231,48 @@ impl RemoteCameraServer {
 
 /// A random code from `alphabet`, for room names and passwords.
 pub fn new_code(length: usize, alphabet: &str) -> String {
-    use std::hash::{BuildHasher, Hasher};
-    static COUNTER: AtomicU64 = AtomicU64::new(0x9e3779b97f4a7c15);
     let alphabet: Vec<char> = alphabet.chars().collect();
-    if alphabet.is_empty() {
+    if alphabet.is_empty() || length == 0 {
         return String::new();
     }
+    // Room names and passwords are credentials: draw them from the OS
+    // random generator, rejecting bytes that would bias the choice.
+    // Failing loudly beats minting a guessable password.
+    let limit = 256 - (256 % alphabet.len());
     let mut out = String::with_capacity(length);
-    let mut value = 0u64;
-    for _ in 0..length {
-        if value == 0 {
-            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-            hasher.write_u64(COUNTER.fetch_add(0x9e3779b97f4a7c15, Ordering::Relaxed));
-            if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-                hasher.write_u128(now.as_nanos());
+    let mut bytes = [0u8; 32];
+    while out.chars().count() < length {
+        getrandom::fill(&mut bytes).expect("the OS random generator is unavailable");
+        for byte in bytes {
+            if usize::from(byte) < limit {
+                out.push(alphabet[usize::from(byte) % alphabet.len()]);
+                if out.chars().count() == length {
+                    break;
+                }
             }
-            hasher.write_u32(std::process::id());
-            value = hasher.finish() | 1;
         }
-        let index = (value as usize) % alphabet.len();
-        out.push(alphabet[index]);
-        value /= alphabet.len() as u64;
     }
     out
 }
 
 fn handle(stream: &mut TcpStream, config: &Config) -> Result<()> {
-    let mut buffer = [0u8; 16 * 1024];
-    let read = stream.read(&mut buffer)?;
-    if read == 0 {
+    // Read until the header block ends (it may arrive in pieces), capped.
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if buffer.windows(4).any(|w| w == b"\r\n\r\n") || buffer.len() >= 16 * 1024 {
+            break;
+        }
+    }
+    if buffer.is_empty() {
         return Ok(());
     }
-    let request = String::from_utf8_lossy(&buffer[..read]);
+    let request = String::from_utf8_lossy(&buffer);
     let line = request.lines().next().unwrap_or_default();
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or_default();
@@ -345,10 +380,41 @@ fn percent_decode(value: &str) -> String {
 }
 
 fn prune_rooms(rooms: &mut HashMap<String, Room>) {
-    rooms.retain(|_, room| {
-        room.last_seen
-            .map_or(true, |seen| seen.elapsed() < Duration::from_secs(3600))
+    rooms.retain(|_, room| match room.last_seen {
+        Some(seen) => seen.elapsed() < Duration::from_secs(3600),
+        // Created but never joined: a squatted or abandoned name frees
+        // itself quickly instead of being kept forever.
+        None => room.created.elapsed() < Duration::from_secs(600),
     });
+}
+
+/// The room for `room_id`, creating it under `pw` if it is new and there
+/// is room for it. `None` when the password is wrong or the cap is hit.
+fn admit<'a>(
+    rooms: &'a mut HashMap<String, Room>,
+    room_id: &str,
+    pw: &str,
+) -> Option<&'a mut Room> {
+    prune_rooms(rooms);
+    if !rooms.contains_key(room_id) && rooms.len() >= MAX_ROOMS {
+        return None;
+    }
+    let room = rooms
+        .entry(room_id.to_string())
+        .or_insert_with(|| Room::new(pw.to_string()));
+    same_password(&room.pw, pw).then_some(room)
+}
+
+/// Compare without an early exit on the first differing byte.
+fn same_password(expected: &str, given: &str) -> bool {
+    let (expected, given) = (expected.as_bytes(), given.as_bytes());
+    let mut diff = expected.len() ^ given.len();
+    for index in 0..expected.len().max(given.len()) {
+        diff |= usize::from(
+            expected.get(index).copied().unwrap_or(0) ^ given.get(index).copied().unwrap_or(0),
+        );
+    }
+    diff == 0
 }
 
 fn api_command(stream: &mut TcpStream, config: &Config, query: &HashMap<String, String>) -> Result<()> {
@@ -375,18 +441,14 @@ fn api_command(stream: &mut TcpStream, config: &Config, query: &HashMap<String, 
         .rooms
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    prune_rooms(&mut rooms);
-    let room = rooms
-        .entry(room_id.to_string())
-        .or_insert_with(|| Room::new(pw.to_string()));
-    if room.pw != pw {
+    let Some(room) = admit(&mut rooms, room_id, pw) else {
         return respond(
             stream,
             "403 Forbidden",
             "application/json; charset=utf-8",
             r#"{"error":"password"}"#,
         );
-    }
+    };
     room.next_seq += 1;
     room.queue.push((room.next_seq, action));
     if room.queue.len() > 32 {
@@ -422,18 +484,14 @@ fn api_room(stream: &mut TcpStream, config: &Config, query: &HashMap<String, Str
         .rooms
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    prune_rooms(&mut rooms);
-    let room = rooms
-        .entry(room_id.to_string())
-        .or_insert_with(|| Room::new(pw.to_string()));
-    if room.pw != pw {
+    let Some(room) = admit(&mut rooms, room_id, pw) else {
         return respond(
             stream,
             "403 Forbidden",
             "application/json; charset=utf-8",
             r#"{"error":"password"}"#,
         );
-    }
+    };
     room.last_seen = Some(Instant::now());
     if !room.kicked {
         room.active = active;
@@ -470,7 +528,7 @@ fn api_status(stream: &mut TcpStream, config: &Config, query: &HashMap<String, S
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (connected, active, kicked, mic_on, cam_on, pending) = match rooms.get(room_id) {
-        Some(room) if room.pw == pw => {
+        Some(room) if same_password(&room.pw, pw) => {
             let fresh = room
                 .last_seen
                 .is_some_and(|seen| seen.elapsed() < Duration::from_secs(6));
@@ -1149,5 +1207,32 @@ mod tests {
         let bad = http_post(&base, &format!("/api/command?room={room}&pw={pw}&action=nope"));
         assert!(bad.starts_with("HTTP/1.1 400 Bad Request"), "{bad}");
         stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn codes_come_from_the_alphabet_at_the_asked_length() {
+        let code = new_code(12, "abc123");
+        assert_eq!(code.chars().count(), 12);
+        assert!(code.chars().all(|c| "abc123".contains(c)), "{code}");
+        assert_eq!(new_code(0, "abc"), "");
+        assert_eq!(new_code(4, ""), "");
+        // Two passwords in a row are not the same code replayed.
+        assert_ne!(new_code(16, "abcdefghijklmnopqrstuvwxyz0123456789"),
+                   new_code(16, "abcdefghijklmnopqrstuvwxyz0123456789"));
+    }
+
+    #[test]
+    fn rooms_are_capped_and_passwords_checked() {
+        let mut rooms = HashMap::new();
+        for index in 0..MAX_ROOMS {
+            assert!(admit(&mut rooms, &format!("room{index}"), "pw").is_some());
+        }
+        assert!(admit(&mut rooms, "one-too-many", "pw").is_none());
+        assert!(admit(&mut rooms, "room0", "pw").is_some());
+        assert!(admit(&mut rooms, "room0", "wrong").is_none());
+        assert!(same_password("secret", "secret"));
+        assert!(!same_password("secret", "secre"));
+        assert!(!same_password("secret", "secretx"));
+        assert!(!same_password("", "x"));
     }
 }

@@ -24,13 +24,21 @@ issue, so users don't have to paste a triage block or attach a zip.
   added to that issue as a comment instead. Response: `201
   {"issue_url","report_id","deduplicated"}`.
   Errors are `{"error": "<field path>: <why>"}`. Status codes: 400 schema,
-  413 size, 415 type, 422 secret found, 429 rate limited, 502 GitHub failed
+  411 missing Content-Length, 413 size, 415 type, 422 secret found,
+  429 rate limited (including the daily cap), 502 GitHub failed
   (the zip is deleted again).
 - `GET /reports/<id>/zip` is for maintainers only. Send
   `Authorization: Bearer $MAINTAINER_TOKEN`, or set up Cloudflare Access
   (below).
 - Rate limits are per IP (10 a minute) and per install id (3 a minute),
-  using Workers rate limiting.
+  using Workers rate limiting. The maintainer zip route is also limited to
+  10 requests a minute per IP. On top of that, a global UTC-day cap
+  (default 200 reports and 2 GiB stored, overridable with the
+  `DAILY_REPORT_LIMIT` / `DAILY_BYTE_LIMIT` vars) bounds issue spam and R2
+  growth even if IP and install id rotate; the counter lives in the same
+  bucket under `quota/YYYY-MM-DD.json`. Entry names are secret-scanned too,
+  and the issue text is sanitized before posting (@mentions, tracking
+  images, HTML comments and unclosed code fences are neutralized).
 
 The engine sends a report with `litscast report --submit`, the MCP tool
 `bug_report` with `submit: true`, or the app's **Send Report** button. It

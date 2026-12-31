@@ -42,4 +42,5 @@ done
 set -- --bin "$bin"
 [ -n "$out" ] && set -- "$@" --out "$out"
 [ "$allow_untimed" = 1 ] && set -- "$@" --allow-untimed
+[ -f "$here/motion/$check.py" ] || { echo "motion.sh: scripts/motion/$check.py is missing from this checkout" >&2; exit 2; }
 exec "$py" "$here/motion/$check.py" "$@"

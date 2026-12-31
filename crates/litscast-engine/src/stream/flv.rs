@@ -25,12 +25,26 @@ pub(crate) fn avc_sequence_header(record: &[u8]) -> Vec<u8> {
 /// A video message with one frame's NAL units (each after a 4-byte
 /// length), shown `composition_ms` after it is decoded.
 pub(crate) fn avc_frame(keyframe: bool, composition_ms: i32, nal_units: &[u8]) -> Vec<u8> {
-    let mut body = Vec::with_capacity(5 + nal_units.len());
+    let mut body = Vec::new();
+    avc_frame_into(&mut body, keyframe, composition_ms, nal_units);
+    body
+}
+
+/// [`avc_frame`] into a reused buffer: the publish loop sends a frame
+/// every tick per destination, and allocating (and copying) a fresh body
+/// each time is pure overhead once the largest frame has sized it.
+pub(crate) fn avc_frame_into(
+    body: &mut Vec<u8>,
+    keyframe: bool,
+    composition_ms: i32,
+    nal_units: &[u8],
+) {
+    body.clear();
+    body.reserve(5 + nal_units.len());
     body.push(if keyframe { AVC_KEYFRAME } else { AVC_INTER });
     body.push(1);
     body.extend_from_slice(&composition_ms.to_be_bytes()[1..]);
     body.extend_from_slice(nal_units);
-    body
 }
 
 /// The AVCDecoderConfigurationRecord for `sets`, with 4-byte NAL lengths.
@@ -239,5 +253,11 @@ mod tests {
     fn frames_carry_type_and_composition_time() {
         assert_eq!(avc_frame(true, 0, &[9]), [0x17, 1, 0, 0, 0, 9]);
         assert_eq!(avc_frame(false, -1, &[]), [0x27, 1, 0xff, 0xff, 0xff]);
+        let mut body = Vec::new();
+        avc_frame_into(&mut body, true, 0, &[9; 64]);
+        let capacity = body.capacity();
+        avc_frame_into(&mut body, false, 0, &[7]);
+        assert_eq!(body, [0x27, 1, 0, 0, 0, 7]);
+        assert_eq!(body.capacity(), capacity, "the buffer is reused");
     }
 }

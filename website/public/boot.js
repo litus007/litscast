@@ -61,12 +61,14 @@ function fetchLatestRelease() {
 
 function selectPlatform() {
   platformEl.textContent = systems.value;
-  download.setAttribute('aria-label', `Download for ${systems.value}`);
+  download.setAttribute('aria-label', `Baixa per a ${systems.value}`);
   download.href = LATEST_PAGE;
 }
-systems.value = /^win/i.test(rawPlatform) || /windows/i.test(navigator.userAgent)
+const detected = /^win/i.test(rawPlatform) || /windows/i.test(navigator.userAgent)
   ? 'Windows'
   : (/linux/i.test(`${rawPlatform} ${navigator.userAgent}`) && !/android|cros/i.test(navigator.userAgent) ? 'Linux' : 'Mac');
+// Only offer what index.html lists; setting an unlisted value blanks the picker.
+systems.value = [...systems.options].some((o) => o.value === detected) ? detected : systems.options[0].value;
 systems.addEventListener('change', selectPlatform);
 selectPlatform();
 
@@ -187,12 +189,12 @@ globalThis.fetch = async (input, init) => {
       if (now - lastPaint > 90 || loaded >= expectedRaw) {
         lastPaint = now;
         const frac = loaded / expectedRaw;
-        setProgress(frac, frac >= 0.99 ? 'Starting' : `Loading ${Math.min(99, Math.round(frac * 100))}%`);
+        setProgress(frac, frac >= 0.99 ? 'Arrencant' : `Carregant ${Math.min(99, Math.round(frac * 100))}%`);
       }
       controller.enqueue(chunk);
     },
     flush() {
-      setProgress(0.99, 'Starting');
+      setProgress(0.99, 'Arrencant');
     },
   });
   const headers = new Headers();
@@ -206,10 +208,10 @@ async function startApp() {
   if (booted || done) return;
   booted = true;
   if (gpuSelection) activeVariant = gpuSelection.variant;
-  setProgress(0.05, `Loading ${WIRE_LABEL[activeVariant]}`);
+  setProgress(0.05, `Carregant ${WIRE_LABEL[activeVariant]}`);
   clearTimeout(stallTimer);
   stallTimer = setTimeout(() => {
-    if (!done) setPrompt('Slow connection', 'Reload', () => location.reload());
+    if (!done) setPrompt('Connexió lenta', 'Recarrega', () => location.reload());
   }, 45000);
   try {
     await bootRune({
@@ -218,13 +220,13 @@ async function startApp() {
       selection: gpuSelection,
       onFallback: () => {
         activeVariant = 'webgl';
-        setProgress(0.1, 'Switching to WebGL');
+        setProgress(0.1, 'Passant a WebGL');
       },
     });
   } catch (err) {
     console.error(err);
     booted = false;
-    setPrompt('Preview unavailable', 'Retry', startApp);
+    setPrompt('Vista prèvia no disponible', 'Torna-ho a provar', startApp);
   }
 }
 
@@ -232,7 +234,7 @@ window.addEventListener('runepanic', (e) => {
   e?.preventDefault?.();
   if (retryWebgl()) return;
   booted = false;
-  setPrompt('Preview unavailable', 'Retry', () => location.reload());
+  setPrompt('Vista prèvia no disponible', 'Torna-ho a provar', () => location.reload());
 });
 window.addEventListener('runegpufallback', (e) => {
   // Defer a microtask so loader.js's one-shot WebGL2 reload can call preventDefault first.
@@ -240,7 +242,7 @@ window.addEventListener('runegpufallback', (e) => {
     if (e?.defaultPrevented || done) return;
     if (retryWebgl()) return;
     booted = false;
-    setPrompt('Preview unavailable', 'Retry', () => location.reload());
+    setPrompt('Vista prèvia no disponible', 'Torna-ho a provar', () => location.reload());
   });
 });
 
@@ -253,7 +255,7 @@ try {
 const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
 const constrained = !!(conn && (conn.saveData || /^(slow-)?2g$/.test(conn.effectiveType || '')));
 if (constrained) {
-  setPrompt('Static preview', `Load app (${WIRE_LABEL[activeVariant]})`, startApp);
+  setPrompt('Vista prèvia estàtica', `Carrega l’app (${WIRE_LABEL[activeVariant]})`, startApp);
 } else {
   startApp();
 }

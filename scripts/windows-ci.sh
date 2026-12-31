@@ -15,4 +15,8 @@ for arg in "$@"; do
         *) echo "windows-ci: valid options are --dry-run, --merge-main, --no-wait, --allow-workflow-changes" >&2; exit 2 ;;
     esac
 done
+if [ ! -x "$(dirname "$0")/ci.sh" ]; then
+    echo "windows-ci: scripts/ci.sh is missing from this checkout, so this cannot run" >&2
+    exit 2
+fi
 exec "$(dirname "$0")/ci.sh" --windows "$@"

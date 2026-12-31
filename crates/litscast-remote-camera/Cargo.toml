@@ -8,6 +8,7 @@ description = "Litscast's own remote camera mask and room server (OBS Ninja tran
 
 [dependencies]
 anyhow = "1.0.104"
+getrandom = { version = "0.4", features = ["std"] }
 serde_json = "1.0.157"
 
 [dev-dependencies]

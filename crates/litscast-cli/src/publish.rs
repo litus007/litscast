@@ -2,6 +2,7 @@
 //! retries, and a calendar of scheduled posts.
 
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
@@ -30,11 +31,13 @@ enum PublishCommand {
         /// The OAuth app client id (YouTube, Twitch).
         #[arg(long)]
         client_id: Option<String>,
-        /// The OAuth app client secret (YouTube device flow).
+        /// The OAuth app client secret (YouTube device flow). Give `-` to
+        /// read it from stdin, out of the process list and shell history.
         #[arg(long)]
         client_secret: Option<String>,
         /// Store this access token directly (for TikTok, or a token obtained
-        /// elsewhere).
+        /// elsewhere). Give `-` to read it from stdin, out of the process
+        /// list and shell history.
         #[arg(long)]
         token: Option<String>,
         #[arg(long)]
@@ -96,7 +99,7 @@ enum PublishCommand {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Connection {
     service: String,
     access_token: String,
@@ -127,6 +130,11 @@ struct Job {
     /// queued, uploading, uploaded or failed.
     status: String,
     attempts: u32,
+    /// Unix seconds; do not retry before this (0: no wait). Backs off
+    /// between attempts so a transient outage does not burn all three
+    /// tries within seconds.
+    #[serde(default)]
+    retry_after: i64,
     #[serde(default)]
     error: String,
     #[serde(default)]
@@ -149,7 +157,11 @@ fn now() -> i64 {
 
 fn timestamp_for(secs: i64) -> String {
     chrono::DateTime::from_timestamp(secs, 0)
-        .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
         .unwrap_or_default()
 }
 
@@ -165,14 +177,106 @@ fn parse_local_time(text: &str) -> Result<i64> {
     Ok(local.timestamp())
 }
 
-fn write_json(path: &Path, value: &(impl Serialize + ?Sized)) -> Result<()> {
+/// Write `value` as JSON through a temporary file renamed over `path`.
+/// With `private`, the temporary file is created owner-only (0600 on Unix)
+/// before any secret reaches it, so tokens are never briefly readable by
+/// other users, and a pre-existing temporary file (or a symlink planted at
+/// that predictable name) is not followed.
+fn write_json(path: &Path, value: &(impl Serialize + ?Sized), private: bool) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+                .with_context(|| format!("make {} owner-only", parent.display()))?;
+        }
     }
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, serde_json::to_string_pretty(value)?)?;
-    fs::rename(&tmp, path)?;
+    let _ = fs::remove_file(&tmp);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(if private { 0o600 } else { 0o644 });
+    }
+    let mut file = options
+        .open(&tmp)
+        .with_context(|| format!("create {}", tmp.display()))?;
+    file.write_all(serde_json::to_string_pretty(value)?.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp, path).with_context(|| format!("replace {}", path.display()))?;
     Ok(())
+}
+
+/// Read a JSON file: a missing file is `None`, but a corrupt or unreadable
+/// one is an error. Treating corruption as "empty" would let the next save
+/// silently overwrite stored tokens and queued jobs.
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map(Some).with_context(|| {
+            format!(
+                "{} is damaged; fix or remove it, then try again (nothing was overwritten)",
+                path.display()
+            )
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("read {}", path.display())),
+    }
+}
+
+/// A server reply with credential-shaped values removed, for error
+/// messages that are printed and stored on the job.
+fn safe_reply(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, item)| {
+                    let lower = key.to_ascii_lowercase();
+                    let sensitive = [
+                        "token",
+                        "secret",
+                        "password",
+                        "authorization",
+                        "device_code",
+                        "user_code",
+                    ]
+                    .iter()
+                    .any(|word| lower.contains(word));
+                    (
+                        key.clone(),
+                        if sensitive {
+                            Value::String("[redacted]".into())
+                        } else {
+                            safe_reply(item)
+                        },
+                    )
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(safe_reply).collect()),
+        other => other.clone(),
+    }
+}
+
+/// An argument that may be `-`, meaning: read the secret from stdin so it
+/// stays out of the process list and shell history.
+pub(crate) fn secret_arg(value: Option<String>, what: &str) -> Result<Option<String>> {
+    match value.as_deref() {
+        Some("-") => {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                .with_context(|| format!("read the {what} from stdin"))?;
+            let text = text.trim().to_string();
+            if text.is_empty() {
+                bail!("no {what} arrived on stdin");
+            }
+            Ok(Some(text))
+        }
+        _ => Ok(value),
+    }
 }
 
 struct Paths {
@@ -201,33 +305,22 @@ impl Paths {
         self.dir.join("connections.json")
     }
 
-    fn load_store(&self) -> Store {
-        fs::read_to_string(self.store_path())
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+    fn load_store(&self) -> Result<Store> {
+        Ok(read_json(&self.store_path())?.unwrap_or_default())
     }
 
     fn save_store(&self, store: &Store) -> Result<()> {
-        write_json(&self.store_path(), store)
+        write_json(&self.store_path(), store, false)
     }
 
-    fn load_connections(&self) -> Vec<Connection> {
-        fs::read_to_string(self.connections_path())
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+    fn load_connections(&self) -> Result<Vec<Connection>> {
+        Ok(read_json(&self.connections_path())?.unwrap_or_default())
     }
 
     fn save_connections(&self, connections: &[Connection]) -> Result<()> {
-        let path = self.connections_path();
-        write_json(&path, connections)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
+        // Tokens and client secrets: owner-only from creation. On Windows
+        // this inherits the support folder's ACL; there is no chmod.
+        write_json(&self.connections_path(), connections, true)
     }
 }
 
@@ -273,8 +366,13 @@ fn agent() -> ureq::Agent {
 
 fn read_body(response: &mut ureq::http::Response<ureq::Body>) -> Result<(u16, String)> {
     let status = response.status().as_u16();
+    // Replies are small JSON; cap them so a broken or hostile endpoint
+    // cannot exhaust memory (ureq's own default is 10 MB).
     let body = response
         .body_mut()
+        .with_config()
+        .limit(256 * 1024)
+        .lossy_utf8(true)
         .read_to_string()
         .unwrap_or_default();
     Ok((status, body))
@@ -310,7 +408,11 @@ fn urlencode(text: &str) -> String {
     out
 }
 
-fn device_connect(service: &str, client_id: &str, client_secret: Option<&str>) -> Result<Connection> {
+fn device_connect(
+    service: &str,
+    client_id: &str,
+    client_secret: Option<&str>,
+) -> Result<Connection> {
     let (device_url, token_url, scope) = match service {
         "youtube" => (
             "https://oauth2.googleapis.com/device/code",
@@ -330,31 +432,35 @@ fn device_connect(service: &str, client_id: &str, client_secret: Option<&str>) -
     }
     let (status, code) = post_form(device_url, &form)?;
     let device_code = code.get("device_code").and_then(Value::as_str);
-    let user_code = code
-        .get("user_code")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let user_code = code.get("user_code").and_then(Value::as_str).unwrap_or("");
     let verify = code
         .get("verification_uri")
         .or_else(|| code.get("verification_url"))
         .and_then(Value::as_str)
         .unwrap_or("");
     let Some(device_code) = device_code else {
-        bail!("{service} refused the login ({status}): {code}");
+        bail!(
+            "{service} refused the login ({status}): {}",
+            safe_reply(&code)
+        );
     };
     println!("Open {verify} and enter the code: {user_code}");
-    let interval = code
+    let mut interval = code
         .get("interval")
         .and_then(Value::as_u64)
         .unwrap_or(5)
-        .max(2);
+        .clamp(2, 60);
     let expires = code
         .get("expires_in")
         .and_then(Value::as_u64)
         .unwrap_or(1800);
     let began = now();
     loop {
-        thread::sleep(Duration::from_secs(interval));
+        let left = expires as i64 - (now() - began);
+        if left <= 0 {
+            bail!("the login code expired; run connect again");
+        }
+        thread::sleep(Duration::from_secs(interval.min(left as u64)));
         let mut token_form = vec![
             ("client_id", client_id),
             ("device_code", device_code),
@@ -384,11 +490,15 @@ fn device_connect(service: &str, client_id: &str, client_secret: Option<&str>) -
             });
         }
         let error = token.get("error").and_then(Value::as_str).unwrap_or("");
-        if error != "authorization_pending" && error != "slow_down" {
-            bail!("{service} refused the login ({status}): {token}");
+        if error == "slow_down" {
+            // RFC 8628: back the polling interval off by five seconds.
+            interval = (interval + 5).min(60);
         }
-        if now() - began > expires as i64 {
-            bail!("the login code expired; run connect again");
+        if error != "authorization_pending" && error != "slow_down" {
+            bail!(
+                "{service} refused the login ({status}): {}",
+                safe_reply(&token)
+            );
         }
     }
 }
@@ -401,8 +511,10 @@ fn connect(
     json: bool,
 ) -> Result<ExitCode> {
     let service = clean_service(service)?;
+    let client_secret = secret_arg(client_secret, "client secret")?;
+    let token = secret_arg(token, "access token")?;
     let paths = Paths::default();
-    let mut connections = paths.load_connections();
+    let mut connections = paths.load_connections()?;
     connections.retain(|c| c.service != service);
     let connection = if let Some(access_token) = token {
         Connection {
@@ -427,7 +539,10 @@ fn connect(
             json!({"service": service, "connected": true, "stored_in": paths.connections_path()})
         );
     } else {
-        println!("Connected {service}; token saved in {}", paths.connections_path().display());
+        println!(
+            "Connected {service}; token saved in {}",
+            paths.connections_path().display()
+        );
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -491,8 +606,16 @@ fn add(
         Some(other) => bail!("privacy must be private, unlisted or public, not {other:?}"),
     };
     let paths = Paths::default();
-    let mut store = paths.load_store();
-    let id = format!("pub-{}", now() + store.jobs.len() as i64);
+    let mut store = paths.load_store()?;
+    let id = format!(
+        "pub-{}-{}-{}",
+        now(),
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0)
+    );
     let stamp = now();
     store.jobs.push(Job {
         id: id.clone(),
@@ -505,6 +628,7 @@ fn add(
         scheduled_at,
         status: "queued".into(),
         attempts: 0,
+        retry_after: 0,
         error: String::new(),
         remote_url: String::new(),
         created_at: stamp,
@@ -525,7 +649,7 @@ fn add(
 }
 
 fn list(json: bool) -> Result<ExitCode> {
-    let store = Paths::default().load_store();
+    let store = Paths::default().load_store()?;
     if json {
         println!("{}", serde_json::to_string_pretty(&store.jobs)?);
     } else if store.jobs.is_empty() {
@@ -554,8 +678,10 @@ fn list(json: bool) -> Result<ExitCode> {
 }
 
 fn calendar(json: bool) -> Result<ExitCode> {
-    let mut store = Paths::default().load_store();
-    store.jobs.sort_by_key(|j| (j.scheduled_at == 0, j.scheduled_at, j.created_at));
+    let mut store = Paths::default().load_store()?;
+    store
+        .jobs
+        .sort_by_key(|j| (j.scheduled_at == 0, j.scheduled_at, j.created_at));
     if json {
         println!("{}", serde_json::to_string_pretty(&store.jobs)?);
     } else if store.jobs.is_empty() {
@@ -567,7 +693,10 @@ fn calendar(json: bool) -> Result<ExitCode> {
             } else {
                 timestamp_for(job.scheduled_at)
             };
-            println!("{when}  {:<13} {:<8} {}  {}", job.service, job.status, job.title, job.id);
+            println!(
+                "{when}  {:<13} {:<8} {}  {}",
+                job.service, job.status, job.title, job.id
+            );
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -632,8 +761,9 @@ fn refresh_token(api: &Api, connection: &mut Connection) -> Result<()> {
     let (status, token) = post_form(url, &pairs)?;
     if !(200..300).contains(&status) {
         bail!(
-            "{} refused the token refresh ({status}): {token}",
-            connection.service
+            "{} refused the token refresh ({status}): {}",
+            connection.service,
+            safe_reply(&token)
         );
     }
     connection.access_token = token
@@ -657,9 +787,7 @@ fn upload_with_refresh(api: &Api, connection: &mut Connection, job: &Job) -> Res
         refresh_token(api, connection)?;
     }
     match process_job(api, connection, job) {
-        Err(error)
-            if error.to_string().contains("(401)") && connection.refresh_token.is_some() =>
-        {
+        Err(error) if error.to_string().contains("(401)") && connection.refresh_token.is_some() => {
             refresh_token(api, connection)?;
             process_job(api, connection, job)
         }
@@ -667,7 +795,7 @@ fn upload_with_refresh(api: &Api, connection: &mut Connection, job: &Job) -> Res
     }
 }
 
-fn upload_youtube(api: &Api, connection: &Connection, job: &Job, bytes: &[u8]) -> Result<String> {
+fn upload_youtube(api: &Api, connection: &Connection, job: &Job, size: u64) -> Result<String> {
     let mime = match job.clip.to_ascii_lowercase().rsplit('.').next() {
         Some("mp4" | "m4v" | "mov") => "video/mp4",
         Some("webm") => "video/webm",
@@ -685,9 +813,12 @@ fn upload_youtube(api: &Api, connection: &Connection, job: &Job, bytes: &[u8]) -
     });
     let mut response = agent()
         .post(api.youtube_upload.as_str())
-        .header("Authorization", &format!("Bearer {}", connection.access_token))
+        .header(
+            "Authorization",
+            &format!("Bearer {}", connection.access_token),
+        )
         .header("Content-Type", "application/json; charset=UTF-8")
-        .header("X-Upload-Content-Length", &bytes.len().to_string())
+        .header("X-Upload-Content-Length", &size.to_string())
         .header("X-Upload-Content-Type", mime)
         .send(metadata.to_string().as_str())
         .context("reach YouTube")?;
@@ -704,11 +835,14 @@ fn upload_youtube(api: &Api, connection: &Connection, job: &Job, bytes: &[u8]) -
     let Some(location) = location else {
         bail!("YouTube did not return an upload address");
     };
+    // Streamed from disk: a clip can be gigabytes and must not be held
+    // in memory to upload it.
+    let file = fs::File::open(&job.clip).with_context(|| format!("read {}", job.clip))?;
     let mut response = agent()
         .put(&location)
         .header("Content-Type", mime)
-        .header("Content-Length", &bytes.len().to_string())
-        .send(bytes)
+        .header("Content-Length", &size.to_string())
+        .send(file)
         .context("upload to YouTube")?;
     let (status, text) = read_body(&mut response)?;
     if !(200..300).contains(&status) {
@@ -721,7 +855,7 @@ fn upload_youtube(api: &Api, connection: &Connection, job: &Job, bytes: &[u8]) -
     }
 }
 
-fn upload_tiktok(api: &Api, connection: &Connection, job: &Job, bytes: &[u8]) -> Result<String> {
+fn upload_tiktok(api: &Api, connection: &Connection, job: &Job, size: u64) -> Result<String> {
     let init = json!({
         "post_info": {
             "title": job.title.chars().take(2200).collect::<String>(),
@@ -732,14 +866,17 @@ fn upload_tiktok(api: &Api, connection: &Connection, job: &Job, bytes: &[u8]) ->
         },
         "source_info": {
             "source": "FILE_UPLOAD",
-            "video_size": bytes.len(),
-            "chunk_size": bytes.len(),
+            "video_size": size,
+            "chunk_size": size,
             "total_chunk_count": 1
         }
     });
     let mut response = agent()
         .post(api.tiktok_upload.as_str())
-        .header("Authorization", &format!("Bearer {}", connection.access_token))
+        .header(
+            "Authorization",
+            &format!("Bearer {}", connection.access_token),
+        )
         .header("Content-Type", "application/json; charset=UTF-8")
         .send(init.to_string().as_str())
         .context("reach TikTok")?;
@@ -752,12 +889,16 @@ fn upload_tiktok(api: &Api, connection: &Connection, job: &Job, bytes: &[u8]) ->
         .pointer("/data/upload_url")
         .and_then(Value::as_str)
         .context("TikTok did not return an upload address")?;
+    let file = fs::File::open(&job.clip).with_context(|| format!("read {}", job.clip))?;
     let mut response = agent()
         .put(upload_url)
         .header("Content-Type", "video/mp4")
-        .header("Content-Length", &bytes.len().to_string())
-        .header("Content-Range", &format!("bytes 0-{}/{}", bytes.len().saturating_sub(1), bytes.len()))
-        .send(bytes)
+        .header("Content-Length", &size.to_string())
+        .header(
+            "Content-Range",
+            &format!("bytes 0-{}/{}", size.saturating_sub(1), size),
+        )
+        .send(file)
         .context("upload to TikTok")?;
     let (status, text) = read_body(&mut response)?;
     if !(200..300).contains(&status) {
@@ -767,17 +908,21 @@ fn upload_tiktok(api: &Api, connection: &Connection, job: &Job, bytes: &[u8]) ->
         .pointer("/data/publish_id")
         .and_then(Value::as_str)
         .unwrap_or("");
-    Ok(format!("https://www.tiktok.com/upload?publish_id={publish_id}"))
+    Ok(format!(
+        "https://www.tiktok.com/upload?publish_id={publish_id}"
+    ))
 }
 
 fn process_job(api: &Api, connection: &Connection, job: &Job) -> Result<String> {
-    let bytes = fs::read(&job.clip).with_context(|| format!("read {}", job.clip))?;
-    if bytes.is_empty() {
+    let size = fs::metadata(&job.clip)
+        .with_context(|| format!("read {}", job.clip))?
+        .len();
+    if size == 0 {
         bail!("the clip file is empty");
     }
     match job.service.as_str() {
-        "youtube" => upload_youtube(api, connection, job, &bytes),
-        "tiktok" => upload_tiktok(api, connection, job, &bytes),
+        "youtube" => upload_youtube(api, connection, job, size),
+        "tiktok" => upload_tiktok(api, connection, job, size),
         "twitch" => bail!(
             "Twitch Clips does not accept uploading saved clips; publish it on YouTube or TikTok, or create the clip on Twitch while live"
         ),
@@ -793,8 +938,8 @@ fn run_with(once: bool, interval: u64, json: bool, paths: &Paths, api: &Api) -> 
     let sleep = Duration::from_secs(interval.max(1));
     let mut last_note = 0i64;
     loop {
-        let mut store = paths.load_store();
-        let mut connections = paths.load_connections();
+        let mut store = paths.load_store()?;
+        let mut connections = paths.load_connections()?;
         let mut changed = false;
         let mut connections_changed = false;
         for job in &mut store.jobs {
@@ -808,6 +953,9 @@ fn run_with(once: bool, interval: u64, json: bool, paths: &Paths, api: &Api) -> 
             if job.scheduled_at != 0 && now_secs < job.scheduled_at {
                 continue;
             }
+            if job.retry_after > now_secs {
+                continue;
+            }
             if job.attempts >= 3 {
                 job.status = "failed".into();
                 job.error = "three attempts failed".into();
@@ -816,13 +964,16 @@ fn run_with(once: bool, interval: u64, json: bool, paths: &Paths, api: &Api) -> 
                 continue;
             }
             let Some(index) = connections.iter().position(|c| c.service == job.service) else {
-                job.status = "queued".into();
-                job.error = format!(
+                let error = format!(
                     "connect {} first: litscast publish connect {}",
                     job.service, job.service
                 );
-                job.updated_at = now_secs;
-                changed = true;
+                if job.status != "queued" || job.error != error {
+                    job.status = "queued".into();
+                    job.error = error;
+                    job.updated_at = now_secs;
+                    changed = true;
+                }
                 if !json && now_secs - last_note > 30 {
                     last_note = now_secs;
                     eprintln!("{}", job.error);
@@ -830,10 +981,12 @@ fn run_with(once: bool, interval: u64, json: bool, paths: &Paths, api: &Api) -> 
                 continue;
             };
             let mut connection = connections[index].clone();
-            let old_access = connection.access_token.clone();
+            let before = connection.clone();
             let result = upload_with_refresh(api, &mut connection, job);
-            if connection.access_token != old_access {
-                connections[index] = connection;
+            // Any field may have rotated (a new refresh token with the
+            // same access token included); losing it strands the account.
+            if connection != before {
+                connections[index] = connection.clone();
                 connections_changed = true;
             }
             changed = true;
@@ -841,17 +994,36 @@ fn run_with(once: bool, interval: u64, json: bool, paths: &Paths, api: &Api) -> 
                 Ok(url) => {
                     job.status = "uploaded".into();
                     job.remote_url = url.clone();
+                    job.retry_after = 0;
                     job.error.clear();
                     job.updated_at = now();
                     if json {
-                        println!("{}", json!({"id": job.id, "status": "uploaded", "url": url}));
+                        println!(
+                            "{}",
+                            json!({"id": job.id, "status": "uploaded", "url": url})
+                        );
                     } else {
                         println!("Uploaded {} to {}: {url}", job.id, job.service);
                     }
                 }
                 Err(error) => {
                     job.attempts += 1;
-                    job.error = format!("{error:#}");
+                    // 1 min, then 2 min: a network blip must not spend
+                    // all three attempts before it clears.
+                    job.retry_after = now() + 60 * (1i64 << (job.attempts - 1).min(4));
+                    let mut message = format!("{error:#}");
+                    for secret in [
+                        Some(connection.access_token.as_str()),
+                        connection.refresh_token.as_deref(),
+                        connection.client_secret.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .filter(|secret| secret.len() >= 8)
+                    {
+                        message = message.replace(secret, "[redacted]");
+                    }
+                    job.error = message;
                     job.status = if job.attempts >= 3 {
                         "failed".into()
                     } else {
@@ -897,12 +1069,15 @@ pub fn run_publish(args: PublishArgs) -> Result<ExitCode> {
         PublishCommand::Disconnect { service, json } => {
             let service = clean_service(&service)?;
             let paths = Paths::default();
-            let mut connections = paths.load_connections();
+            let mut connections = paths.load_connections()?;
             let before = connections.len();
             connections.retain(|c| c.service != service);
             paths.save_connections(&connections)?;
             if json {
-                println!("{}", json!({"service": service, "removed": before != connections.len()}));
+                println!(
+                    "{}",
+                    json!({"service": service, "removed": before != connections.len()})
+                );
             } else if before == connections.len() {
                 println!("{service} was not connected.");
             } else {
@@ -1002,7 +1177,11 @@ mod tests {
     impl Drop for TestServer {
         fn drop(&mut self) {
             self.stop.store(true, Ordering::SeqCst);
-            if let Ok(addr) = self.base.trim_start_matches("http://").parse::<SocketAddr>() {
+            if let Ok(addr) = self
+                .base
+                .trim_start_matches("http://")
+                .parse::<SocketAddr>()
+            {
                 let _ = TcpStream::connect(addr);
             }
             if let Some(handle) = self.handle.take() {
@@ -1036,10 +1215,7 @@ mod tests {
         let mut headers = HashMap::new();
         for line in lines {
             if let Some((key, value)) = line.split_once(':') {
-                headers.insert(
-                    key.trim().to_ascii_lowercase(),
-                    value.trim().to_string(),
-                );
+                headers.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
             }
         }
         let length: usize = headers
@@ -1053,10 +1229,8 @@ mod tests {
                 Err(_) => break,
             }
         }
-        let body = String::from_utf8_lossy(
-            &raw[header_end..raw.len().min(header_end + length)],
-        )
-        .to_string();
+        let body = String::from_utf8_lossy(&raw[header_end..raw.len().min(header_end + length)])
+            .to_string();
         let auth = headers.get("authorization").cloned().unwrap_or_default();
         requests.lock().unwrap().push(Recorded {
             path: path.clone(),
@@ -1077,7 +1251,11 @@ mod tests {
             if auth == "Bearer fresh-token" {
                 (200, format!("Location: {base}/video\r\n"), "{}".to_string())
             } else {
-                (401, String::new(), r#"{"error":"invalid_token"}"#.to_string())
+                (
+                    401,
+                    String::new(),
+                    r#"{"error":"invalid_token"}"#.to_string(),
+                )
             }
         } else if path == "/video" {
             (200, String::new(), r#"{"id":"vid123"}"#.to_string())
@@ -1131,6 +1309,7 @@ mod tests {
             scheduled_at: 0,
             status: "queued".into(),
             attempts: 0,
+            retry_after: 0,
             error: String::new(),
             remote_url: String::new(),
             created_at: stamp,
@@ -1163,7 +1342,7 @@ mod tests {
         assert!(token.body.contains("refresh_token=old-refresh"));
         assert!(token.body.contains("client_id=client-id"));
         assert_eq!(requests[upload_index].auth, "Bearer fresh-token");
-        let store = paths.load_store();
+        let store = paths.load_store().unwrap();
         assert_eq!(store.jobs[0].status, "uploaded");
         assert_eq!(store.jobs[0].remote_url, "https://youtu.be/vid123");
         let _ = fs::remove_dir_all(&paths.dir);
@@ -1179,10 +1358,7 @@ mod tests {
         let _ = run_with(true, 1, true, &paths, &api).unwrap();
 
         let requests = server.requests();
-        let uploads: Vec<_> = requests
-            .iter()
-            .filter(|r| r.path == "/upload")
-            .collect();
+        let uploads: Vec<_> = requests.iter().filter(|r| r.path == "/upload").collect();
         assert_eq!(uploads.len(), 2);
         assert_eq!(uploads[0].auth, "Bearer old-token");
         assert_eq!(uploads[1].auth, "Bearer fresh-token");
@@ -1190,7 +1366,7 @@ mod tests {
             requests.iter().filter(|r| r.path == "/oauth/token").count(),
             1
         );
-        let store = paths.load_store();
+        let store = paths.load_store().unwrap();
         assert_eq!(store.jobs[0].status, "uploaded");
         let _ = fs::remove_dir_all(&paths.dir);
     }
@@ -1210,6 +1386,68 @@ mod tests {
         assert_eq!(saved[0].access_token, "fresh-token");
         assert_eq!(saved[0].refresh_token.as_deref(), Some("fresh-refresh"));
         assert!(saved[0].expires_at.unwrap() >= now() + 3500);
+        let _ = fs::remove_dir_all(&paths.dir);
+    }
+
+    #[test]
+    fn corrupt_connections_are_an_error_not_an_empty_list() {
+        let paths = temp_paths("corrupt");
+        fs::write(paths.connections_path(), "{not json").unwrap();
+        let error = paths.load_connections().unwrap_err();
+        assert!(format!("{error:#}").contains("damaged"), "{error:#}");
+        // The damaged file is left exactly as it was.
+        assert_eq!(
+            fs::read_to_string(paths.connections_path()).unwrap(),
+            "{not json"
+        );
+        let _ = fs::remove_dir_all(&paths.dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn connections_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let paths = temp_paths("private");
+        seed(&paths, "old-token", now() + 3600);
+        let mode = fs::metadata(paths.connections_path())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let _ = fs::remove_dir_all(&paths.dir);
+    }
+
+    #[test]
+    fn server_replies_are_redacted_before_they_are_shown() {
+        let reply = json!({
+            "error": "invalid_grant",
+            "access_token": "should-not-appear",
+            "nested": {"refresh_token": "nor-this", "detail": "kept"}
+        });
+        let shown = safe_reply(&reply).to_string();
+        assert!(!shown.contains("should-not-appear"), "{shown}");
+        assert!(!shown.contains("nor-this"), "{shown}");
+        assert!(shown.contains("invalid_grant"), "{shown}");
+        assert!(shown.contains("kept"), "{shown}");
+    }
+
+    #[test]
+    fn a_job_in_backoff_is_not_retried_yet() {
+        let server = TestServer::start();
+        let api = server.api();
+        let paths = temp_paths("backoff");
+        seed(&paths, "old-token", now() + 3600);
+        let mut store = paths.load_store().unwrap();
+        store.jobs[0].attempts = 1;
+        store.jobs[0].retry_after = now() + 3600;
+        paths.save_store(&store).unwrap();
+
+        let _ = run_with(true, 1, true, &paths, &api).unwrap();
+
+        assert!(server.requests().is_empty());
+        let store = paths.load_store().unwrap();
+        assert_eq!(store.jobs[0].status, "queued");
+        assert_eq!(store.jobs[0].attempts, 1);
         let _ = fs::remove_dir_all(&paths.dir);
     }
 }

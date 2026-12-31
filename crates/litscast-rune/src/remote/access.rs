@@ -392,11 +392,19 @@ fn peers(s: &App, local: bool) -> El {
         body = body.child(item);
     }
     if !any {
-        body = body.child(note(if local {
-            "Encara no hi ha ordinadors aparellats."
+        body = body.child(if local {
+            kit::empty_state(
+                "link",
+                "Encara no hi ha ordinadors aparellats",
+                "Aparella'n un amb el codi de sota i podrà controlar aquest motor.",
+            )
         } else {
-            "Cap ordinador connectat."
-        }));
+            kit::empty_state(
+                "link",
+                "Cap ordinador connectat",
+                "Els ordinadors aparellats apareixeran aquí quan es connectin.",
+            )
+        });
     } else if local {
         body = body.child(note("Els ordinadors aparellats poden gravar, retransmetre i canviar la configuració. Revocar l’accés els desconnecta immediatament."));
     }

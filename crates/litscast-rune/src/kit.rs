@@ -106,6 +106,50 @@ pub fn mono(value: impl Into<String>) -> El {
     label(value).font(MONO)
 }
 
+/// An empty panel, said properly: an icon in the accent tint, what is
+/// missing, and what will fill it or what to do next. Colour means
+/// something here — amber for "nothing yet", green for "all clear", red
+/// only for a real problem — instead of a lone grey line that reads like
+/// a loading state. `hint` may be empty.
+pub fn empty_state(icon: &str, title: impl Into<String>, hint: impl Into<String>) -> El {
+    empty_state_tone(icon, title, hint, accent())
+}
+
+/// [`empty_state`] in a semantic colour (see [`onair`], [`danger_color`]).
+pub fn empty_state_tone(
+    icon: &str,
+    title: impl Into<String>,
+    hint: impl Into<String>,
+    color: Color,
+) -> El {
+    let hint = hint.into();
+    let mut words = col()
+        .gap(2.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .child(label(title).font(HEADING).wrap());
+    if !hint.is_empty() {
+        words = words.child(muted(hint).wrap());
+    }
+    row()
+        .w_full()
+        .center_y()
+        .gap(12.0)
+        .padding(14.0)
+        .fill(inset())
+        .border(1.0, line())
+        .radius(10.0)
+        .child(
+            el().size(38.0, 38.0)
+                .radius(11.0)
+                .fill(selected())
+                .center()
+                .a11y_hidden()
+                .children(icons::get(icon).map(|glyph| rune::icon(glyph, 19.0).color(color))),
+        )
+        .child(words)
+}
+
 /// The engine's words as a sentence of their own.
 pub fn sentence(text: &str) -> String {
     let mut chars = text.chars();

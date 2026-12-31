@@ -232,6 +232,10 @@ pub(crate) struct Connection {
     last_sent: [Option<(u32, u32)>; 7],
     /// Bytes written to the socket, protocol included.
     pub(crate) bytes_sent: u64,
+    /// Reused chunking buffer, sized by the largest message sent, so a
+    /// video frame is copied once into it instead of into a fresh
+    /// allocation every tick.
+    scratch: Vec<u8>,
     /// None when the server did not advertise the enhancement.
     pub(super) multitrack: Option<bool>,
     /// The server's first and latest acknowledgement (when, and its byte
@@ -290,6 +294,7 @@ impl Connection {
             sent_window: None,
             last_sent: [None; 7],
             bytes_sent: 0,
+            scratch: Vec::new(),
             multitrack: None,
             acks: None,
         }
@@ -767,8 +772,17 @@ impl Connection {
     ) -> Result<()> {
         let media = matches!(csid, AUDIO_CSID | VIDEO_CSID);
         let previous = media.then(|| self.last_sent[csid as usize]).flatten();
-        let bytes = chunks(csid, type_id, stream, timestamp, payload, previous)?;
-        self.write_all(&bytes)?;
+        let mut bytes = std::mem::take(&mut self.scratch);
+        let result = chunks_into(&mut bytes, csid, type_id, stream, timestamp, payload, previous)
+            .and_then(|()| self.write_all(&bytes));
+        // Keep the buffer for the next message, but do not pin an
+        // outsized keyframe's allocation for the whole session.
+        if bytes.capacity() > 16 << 20 {
+            bytes.clear();
+            bytes.shrink_to(1 << 20);
+        }
+        self.scratch = bytes;
+        result?;
         if media {
             self.last_sent[csid as usize] = Some((timestamp, stream));
         }
@@ -1259,6 +1273,21 @@ fn chunks(
     payload: &[u8],
     previous: Option<(u32, u32)>,
 ) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    chunks_into(&mut out, csid, type_id, stream, timestamp, payload, previous)?;
+    Ok(out)
+}
+
+/// [`chunks`] into a reused buffer (cleared first, capacity kept).
+fn chunks_into(
+    out: &mut Vec<u8>,
+    csid: u32,
+    type_id: u8,
+    stream: u32,
+    timestamp: u32,
+    payload: &[u8],
+    previous: Option<(u32, u32)>,
+) -> Result<()> {
     debug_assert!((2..64).contains(&csid));
     if payload.len() > MAX_U24 {
         bail!(
@@ -1274,7 +1303,8 @@ fn chunks(
         Some(d) => (0x40, d, false),
         None => (0x00, timestamp, timestamp >= 0xff_ffff),
     };
-    let mut out = Vec::with_capacity(payload.len() + 16 + payload.len() / CHUNK_SIZE * 5);
+    out.clear();
+    out.reserve(payload.len() + 16 + payload.len() / CHUNK_SIZE * 5);
     out.push(fmt | csid as u8);
     let stamp = if extended { 0xff_ffff } else { raw_stamp };
     out.extend_from_slice(&stamp.to_be_bytes()[1..]);
@@ -1295,7 +1325,7 @@ fn chunks(
         }
         out.extend_from_slice(chunk);
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Reassembles messages from the server's chunk stream.
@@ -1714,6 +1744,15 @@ mod tests {
             (reader.in_flight, reader.offset, reader.buffer.len()),
             (0, 0, 0)
         );
+        // The reused-buffer form writes identical bytes and keeps its
+        // capacity for the next, smaller message.
+        let mut scratch = Vec::new();
+        chunks_into(&mut scratch, VIDEO_CSID, VIDEO, 1, 1234, &payload, None).unwrap();
+        assert_eq!(scratch, bytes);
+        let capacity = scratch.capacity();
+        chunks_into(&mut scratch, VIDEO_CSID, VIDEO, 1, 1234, &[1], None).unwrap();
+        assert_eq!(scratch, chunks(VIDEO_CSID, VIDEO, 1, 1234, &[1], None).unwrap());
+        assert_eq!(scratch.capacity(), capacity);
     }
 
     #[test]

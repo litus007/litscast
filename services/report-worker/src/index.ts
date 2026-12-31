@@ -167,6 +167,10 @@ async function scanZip(zip: Blob, issue: string): Promise<void> {
       throw new Refused(400, "fields.issue: differs from the zip's ISSUE.md (send the issue text the user previewed)");
     }
     for (const entry of list) {
+      const nameFinding = findSecret(entry.name);
+      if (nameFinding) {
+        throw new Refused(422, `zip: an entry name contains ${nameFinding}; nothing was stored. Remove it and make the report again`);
+      }
       const scan = new StreamScan();
       const reader = (await text(zip, entry)).getReader();
       for (;;) {
@@ -471,6 +475,10 @@ async function submit(request: Request, env: Env): Promise<Response> {
 }
 
 async function fetchZip(request: Request, env: Env, id: string): Promise<Response> {
+  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  if (!(await env.IP_LIMIT.limit({ key: `maintainer:${ip}` })).success) {
+    return json(429, { error: "rate limited: too many maintainer requests; try again in a minute" });
+  }
   if (!(await maintainer(env, request))) {
     return json(401, { error: "maintainers only: Authorization: Bearer <MAINTAINER_TOKEN> or Cloudflare Access" });
   }

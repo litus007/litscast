@@ -3,6 +3,7 @@ package dev.litscast.mobile;
 import android.content.Context;
 import android.media.projection.MediaProjection;
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.TextureView;
 
@@ -26,6 +27,10 @@ public final class Engine {
 
     public interface Listener {
         void status(String message, boolean streaming);
+
+        /** Real outgoing bitrate reported by the encoder, in bits/s. */
+        default void bitrate(long bitsPerSecond) {
+        }
     }
 
     private static final String TAG = "Litscast";
@@ -43,6 +48,15 @@ public final class Engine {
     private Listener listener;
     private volatile boolean prepared;
     private volatile boolean streaming;
+    /** True only once the server accepted the stream (not just connecting). */
+    private volatile boolean onAir;
+    private volatile long sessionStartElapsedMs;
+    private volatile long lastBitrateBps;
+    private volatile long lastBitrateAtMs;
+    private volatile String lastStatusMessage = "A punt.";
+    private volatile boolean lastStatusLive;
+    /** Run when streaming dies for good (bad key) so the service can stop. */
+    private volatile Runnable fatalListener;
     private volatile ConnectChecker activeCallbacks;
     private volatile boolean dualCameraOpened;
     private volatile boolean dualCameraFailed;
@@ -58,6 +72,8 @@ public final class Engine {
     private int camBitrate;
     private int camFps;
     private boolean camDual;
+    private boolean camFront;
+    private boolean frontCamera;
     private boolean cameraMode;
     private TextureView previewView;
     private final android.os.Handler reconnectHandler =
@@ -76,7 +92,7 @@ public final class Engine {
         if (url == null || url.isEmpty()) return;
         if (cameraMode && camContext != null) {
             boolean ok = restartCamera(camContext, camWidth, camHeight, camBitrate, camFps,
-                    camDual, previewView, url);
+                    camDual, previewView, url, camFront);
             if (!ok) {
                 wantStreaming = true;
                 lastUrl = url;
@@ -179,11 +195,51 @@ public final class Engine {
         return prepared;
     }
 
+    public boolean isFrontCamera() {
+        return frontCamera;
+    }
+
+    public int cameraFps() {
+        return camFps;
+    }
+
     public boolean isStreaming() {
         return streaming;
     }
 
+    public boolean isOnAir() {
+        return onAir;
+    }
+
+    public void setFatalListener(Runnable listener) {
+        fatalListener = listener;
+    }
+
+    public String lastStatusMessage() {
+        return lastStatusMessage;
+    }
+
+    public boolean lastStatusLive() {
+        return lastStatusLive;
+    }
+
+    /** Elapsed time of the current session, reconnects included; 0 if none. */
+    public long sessionElapsedMs() {
+        long start = sessionStartElapsedMs;
+        return start == 0 ? 0 : Math.max(0, SystemClock.elapsedRealtime() - start);
+    }
+
+    public long lastBitrateBps() {
+        return lastBitrateBps;
+    }
+
+    public long lastBitrateAtMs() {
+        return lastBitrateAtMs;
+    }
+
     private void reportStatus(String message, boolean live) {
+        lastStatusMessage = message;
+        lastStatusLive = live;
         Listener l = listener;
         if (l != null) l.status(message, live);
     }
@@ -202,6 +258,11 @@ public final class Engine {
     }
 
     public boolean prepareCamera(Context context, int width, int height, int bitrate, int fps, boolean dualCamera) {
+        return prepareCamera(context, width, height, bitrate, fps, dualCamera, false);
+    }
+
+    private boolean prepareCamera(Context context, int width, int height, int bitrate, int fps,
+                                  boolean dualCamera, boolean front) {
         try {
             release();
             lastUrl = null;
@@ -212,7 +273,10 @@ public final class Engine {
             camBitrate = bitrate;
             camFps = fps;
             camDual = dualCamera;
+            camFront = front;
+            frontCamera = front;
             camera = new Camera2Source(context);
+            if (front) camera.switchCamera();
             stream = new GenericStream(context, callbacks(), camera, new MicrophoneSource());
             prepared = stream.prepareVideo(width, height, bitrate, fps)
                     && stream.prepareAudio(44100, true, 128000, true, true);
@@ -246,8 +310,8 @@ public final class Engine {
                         if (overlay == dualCameraSource) dualCameraFailed("la càmera s'ha desconnectat");
                     }
                 });
-                // The main camera starts on the back camera; this one starts on the selfie camera.
-                secondaryCamera.switchCamera();
+                // The overlay shows the opposite camera to the main one.
+                if (!front) secondaryCamera.switchCamera();
                 secondaryFilter = new SurfaceFilterRender(surfaceTexture -> {
                     if (overlay != dualCameraSource || overlay.isRunning()) return;
                     try {
@@ -330,6 +394,8 @@ public final class Engine {
             try {
                 camera.switchCamera();
                 if (secondaryCamera != null) secondaryCamera.switchCamera();
+                frontCamera = !frontCamera;
+                camFront = frontCamera;
             } catch (Exception e) {
                 reportStatus("No s'ha pogut girar la càmera: " + e.getMessage(), false);
             }
@@ -341,6 +407,10 @@ public final class Engine {
         try {
             cancelReconnect();
             lastUrl = url;
+            if (!wantStreaming) {
+                sessionStartElapsedMs = SystemClock.elapsedRealtime();
+            }
+            onAir = false;
             wantStreaming = true;
             retryAttempt = 0;
             streaming = true;
@@ -361,6 +431,9 @@ public final class Engine {
         cancelReconnect();
         retryAttempt = 0;
         streaming = false;
+        onAir = false;
+        sessionStartElapsedMs = 0;
+        lastBitrateBps = 0;
         if (stream != null) {
             try {
                 if (stream.isStreaming()) stream.stopStream();
@@ -376,14 +449,18 @@ public final class Engine {
      * recuperar-se d'una desconnexió.
      */
     private boolean restartCamera(Context context, int width, int height, int bitrate, int fps,
-                                  boolean dualCamera, TextureView preview, String url) {
+                                  boolean dualCamera, TextureView preview, String url, boolean front) {
         rotating = true;
+        long sessionStart = sessionStartElapsedMs;
         try {
             stopStream();
-            boolean ok = prepareCamera(context, width, height, bitrate, fps, dualCamera);
+            boolean ok = prepareCamera(context, width, height, bitrate, fps, dualCamera, front);
             if (!ok) return false;
             if (preview != null && preview.isAvailable()) attachPreview(preview);
-            if (url != null && !url.isEmpty()) startStream(url);
+            if (url != null && !url.isEmpty()) {
+                startStream(url);
+                if (sessionStart != 0) sessionStartElapsedMs = sessionStart;
+            }
             return true;
         } finally {
             rotating = false;
@@ -394,7 +471,14 @@ public final class Engine {
                                  boolean dualCamera, TextureView preview) {
         boolean live = streaming || wantStreaming;
         return restartCamera(context, width, height, bitrate, fps, dualCamera, preview,
-                live ? lastUrl : null);
+                live ? lastUrl : null, frontCamera);
+    }
+
+    public boolean restartCamera(Context context, int width, int height, int bitrate, int fps,
+                                 boolean dualCamera, TextureView preview, boolean front) {
+        boolean live = streaming || wantStreaming;
+        return restartCamera(context, width, height, bitrate, fps, dualCamera, preview,
+                live ? lastUrl : null, front);
     }
 
     public void release() {
@@ -403,6 +487,9 @@ public final class Engine {
         cancelReconnect();
         retryAttempt = 0;
         streaming = false;
+        onAir = false;
+        sessionStartElapsedMs = 0;
+        lastBitrateBps = 0;
         prepared = false;
         camera = null;
         Camera2Source secondary = secondaryCamera;
@@ -445,12 +532,14 @@ public final class Engine {
         if (rotating) return;
         reconnecting = false;
         retryAttempt = 0;
+        onAir = true;
         reportStatus("En directe!", true);
     }
 
     private void onConnectionFailed(String reason) {
         if (rotating) return;
         streaming = false;
+        onAir = false;
         if (wantStreaming) {
             scheduleReconnect("La connexió ha fallat");
         } else {
@@ -460,13 +549,19 @@ public final class Engine {
 
     private void onNewBitrate(long bitrate) {
         if (!rotating && streaming && wantStreaming) {
-            reportStatus("En directe · " + (bitrate / 1000) + " kb/s", true);
+            // Feed the metrics row; do not spam the status line (or a
+            // screen reader) with a new message every second.
+            lastBitrateBps = bitrate;
+            lastBitrateAtMs = SystemClock.elapsedRealtime();
+            Listener l = listener;
+            if (l != null) l.bitrate(bitrate);
         }
     }
 
     private void onDisconnect() {
         if (rotating) return;
         streaming = false;
+        onAir = false;
         if (wantStreaming) {
             scheduleReconnect("S'ha perdut la connexió");
         } else {
@@ -477,9 +572,15 @@ public final class Engine {
     private void onAuthError() {
         if (rotating) return;
         streaming = false;
+        onAir = false;
         wantStreaming = false;
+        sessionStartElapsedMs = 0;
         cancelReconnect();
         reportStatus("Clau o autenticació incorrecta.", false);
+        // Nothing will reconnect: let the foreground service stop instead
+        // of holding camera, microphone and notification forever.
+        Runnable fatal = fatalListener;
+        if (fatal != null) fatal.run();
     }
 
     private void onAuthSuccess() {

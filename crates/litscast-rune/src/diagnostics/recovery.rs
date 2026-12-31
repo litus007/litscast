@@ -283,7 +283,12 @@ pub(super) fn view(s: &App) -> (El, El) {
                 .wrap_anywhere(),
         );
     } else if status.interrupted.is_empty() {
-        body = body.child(kit::muted("No hi ha preses interrompudes informades."));
+        body = body.child(kit::empty_state_tone(
+            "check",
+            "No hi ha preses interrompudes informades",
+            "Si una gravació s'interromp, aquí podràs recuperar-la.",
+            kit::onair(),
+        ));
     }
     body = body.children(
         status

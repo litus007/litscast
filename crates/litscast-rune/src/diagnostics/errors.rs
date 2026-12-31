@@ -142,11 +142,21 @@ pub(super) fn view(s: &App) -> (El, El) {
     let items = messages(s);
     let mut body = col().gap(16.0);
     if items.is_empty() {
-        body = body.child(kit::muted(if s.connected() {
-            "Cap error actual."
+        body = body.child(if s.connected() {
+            kit::empty_state_tone(
+                "check",
+                "Cap error actual",
+                "Tot el que el motor vigila està en ordre.",
+                kit::onair(),
+            )
         } else {
-            "Motor desconnectat."
-        }));
+            kit::empty_state_tone(
+                "plug",
+                "Motor desconnectat",
+                "Quan el motor torni, els errors es mostraran aquí.",
+                kit::danger_color(),
+            )
+        });
     } else {
         body = body.children(items);
     }
@@ -155,7 +165,11 @@ pub(super) fn view(s: &App) -> (El, El) {
         match log {
             Err(why) => history = history.child(problem(format!("No s’ha pogut llegir el registre: {why}"))),
             Ok(records) if records.is_empty() => {
-                history = history.child(kit::muted("Cap entrada del registre coincideix."))
+                history = history.child(kit::empty_state(
+                    "history",
+                    "Cap entrada del registre coincideix",
+                    "Prova amb un altre filtre o actualitza el registre.",
+                ))
             }
             Ok(records) => {
                 for entry in records {

@@ -409,13 +409,13 @@ fn name_dialog(s: &App) -> Option<El> {
         Naming::Duplicate => "Duplicate",
         Naming::Rename => "Canvia el nom",
     };
-    let field = kit::field("library:name", &s.library.name, "Name", |s, text| {
+    let field = kit::field("library:name", &s.library.name, "Nom", |s, text| {
         s.library.name = text
     })
     .autofocus()
     .select_all_on_focus(true)
     .on_submit(|s: &mut App, _| save(s));
-    let mut body = col().gap(6.0).child(kit::muted("Name")).child(field);
+    let mut body = col().gap(6.0).child(kit::muted("Nom")).child(field);
     if !valid(s) && !s.library.name.trim().is_empty() {
         body.push_child(
             kit::muted("Fes servir una línia de fins a 120 caràcters.").color(kit::danger_color()),
@@ -493,7 +493,14 @@ pub fn dialog(s: &App) -> Option<El> {
                 );
             body.push_child(header);
             if all.is_empty() {
-                body.push_child(kit::muted(format!("Encara no hi ha {}", kind.label())).padding(10.0));
+                body.push_child(
+                    kit::empty_state(
+                        "folder-open",
+                        format!("Encara no hi ha {}", kind.label()),
+                        "Crea'n un amb «Nou…» i apareixerà aquí.",
+                    )
+                    .padding(10.0),
+                );
             }
             for entry in all {
                 body.push_child(entry_row(list, entry));

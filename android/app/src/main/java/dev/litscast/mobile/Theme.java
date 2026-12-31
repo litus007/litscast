@@ -1,15 +1,11 @@
 package dev.litscast.mobile;
 
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
-import android.os.Build;
 import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -17,33 +13,42 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * The Console look of the desktop app: neutral dark surfaces, warm text,
- * amber for the active/primary control, green for on air and red for
- * recording or danger. Values follow crates/litscast-rune/src/kit.rs.
+ * Litscast on the phone: a dark stage (like a camera app, so the preview
+ * carries the picture) with colour that means something — amber is the
+ * brand and the main action, green is on air, red stops or records, blue
+ * is "connecting / information". Professional, not grey: surfaces are a
+ * deep blue-charcoal, corners are soft and every touch target is at
+ * least 48dp.
  */
 final class Theme {
-    static final int STAGE = 0xFF080808;
-    static final int INSET = 0xFF0B0B0B;
-    static final int PANEL = 0xFF141414;
-    static final int HEADER = 0xFF1A1A1A;
-    static final int CHROME = 0xFF1E1E1E;
-    static final int LINE = 0xFF242424;
-    static final int CONTROL = 0xFF2A2A2A;
-    static final int CONTROL_HOVER = 0xFF343434;
-    static final int CONTROL_PRESS = 0xFF3E3E3E;
-    static final int SELECTED = 0xFF28251B;
+    static final int STAGE = 0xFF0B0D10;
+    static final int INSET = 0xFF0E1116;
+    static final int PANEL = 0xFF12151A;
+    static final int HEADER = 0xFF161A20;
+    static final int CHROME = 0xFF1A1F27;
+    static final int CARD = 0xFF181D24;
+    static final int LINE = 0xFF2A323E;
+    static final int CONTROL = 0xFF232A34;
+    static final int CONTROL_HOVER = 0xFF2C3541;
+    static final int CONTROL_PRESS = 0xFF36404D;
+    static final int SELECTED = 0xFF2E2716;
     static final int ACCENT = 0xFFF2C14E;
-    static final int ACCENT_HOVER = 0xFFF3C552;
     static final int ACCENT_PRESS = 0xFFD9A52E;
     static final int ACCENT_SOFT = 0x29F2C14E;
     static final int ON_ACCENT = 0xFF1A1408;
-    static final int INK = 0xFFF5F5F5;
-    static final int DIM = 0xFFBBBBBB;
-    static final int DIM2 = 0xFF8F8F8F;
-    static final int DANGER = 0xFFFF4D43;
+    static final int INK = 0xFFF7F5EF;
+    static final int DIM = 0xFFC7CDD6;
+    static final int DIM2 = 0xFF9AA3B2;
+    static final int DANGER = 0xFFFF5A4E;
     static final int DANGER_PRESS = 0xFFE33F36;
+    static final int DANGER_SOFT = 0x29FF5A4E;
     static final int ONAIR = 0xFF3DCB63;
     static final int ONAIR_SOFT = 0x293DCB63;
+    static final int INFO = 0xFF4CC3FF;
+    static final int INFO_SOFT = 0x294CC3FF;
+
+    static final int RADIUS_BUTTON = 12;
+    static final int RADIUS_CARD = 16;
 
     private Theme() {
     }
@@ -67,8 +72,15 @@ final class Theme {
         GradientDrawable d = new GradientDrawable();
         d.setColor(fill);
         d.setCornerRadius(dp(c, radiusDp));
-        d.setStroke(1, stroke);
+        if (stroke != 0) {
+            d.setStroke(Math.max(1, dp(c, 1)), stroke);
+        }
         return d;
+    }
+
+    /** Card surface used to group one idea (destí, qualitat, connexió…). */
+    static GradientDrawable card(Context c) {
+        return bordered(c, CARD, LINE, RADIUS_CARD);
     }
 
     static StateListDrawable states(Drawable normal, Drawable pressed) {
@@ -80,31 +92,42 @@ final class Theme {
     }
 
     static void styleButton(Button b, int normalFill, int pressedFill, int stroke, int textColor) {
+        Context c = b.getContext();
         b.setAllCaps(false);
         b.setTextColor(textColor);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        b.setBackground(states(
-                bordered(b.getContext(), normalFill, stroke, 2),
-                bordered(b.getContext(), pressedFill, stroke, 2)));
-        b.setMinHeight(0);
-        b.setMinimumHeight(0);
-        b.setPadding(dp(b.getContext(), 12), dp(b.getContext(), 9),
-                dp(b.getContext(), 12), dp(b.getContext(), 9));
+        StateListDrawable s = new StateListDrawable();
+        s.addState(new int[]{-android.R.attr.state_enabled},
+                bordered(c, CONTROL, LINE, RADIUS_BUTTON));
+        s.addState(new int[]{android.R.attr.state_pressed},
+                bordered(c, pressedFill, stroke, RADIUS_BUTTON));
+        // Keyboard / switch-access focus must be visible, not just pressed.
+        s.addState(new int[]{android.R.attr.state_focused},
+                bordered(c, pressedFill, ACCENT, RADIUS_BUTTON));
+        s.addState(new int[]{}, bordered(c, normalFill, stroke, RADIUS_BUTTON));
+        b.setBackground(s);
+        b.setMinHeight(dp(c, 48));
+        b.setMinimumHeight(dp(c, 48));
+        b.setPadding(dp(c, 14), dp(c, 10), dp(c, 14), dp(c, 10));
         b.setStateListAnimator(null);
     }
 
     static Button secondary(Context c, String text) {
         Button b = new Button(c);
-        styleButton(b, CONTROL, CONTROL_HOVER, 0xFF3A3A3A, INK);
+        styleButton(b, CONTROL, CONTROL_PRESS, LINE, INK);
         b.setText(text);
         return b;
     }
 
+    /** The one main action on a screen: taller, amber, bold. */
     static Button primary(Context c, String text) {
         Button b = new Button(c);
         styleButton(b, ACCENT, ACCENT_PRESS, 0, ON_ACCENT);
         b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        b.setMinHeight(dp(c, 56));
+        b.setMinimumHeight(dp(c, 56));
         b.setText(text);
         return b;
     }
@@ -112,6 +135,7 @@ final class Theme {
     static Button danger(Context c, String text) {
         Button b = new Button(c);
         styleButton(b, DANGER, DANGER_PRESS, 0, 0xFFFFFFFF);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         b.setText(text);
         return b;
     }
@@ -123,39 +147,61 @@ final class Theme {
         return b;
     }
 
+    /** Selected look for toggle-like buttons (tabs, profiles, scenes). */
+    static void markSelected(Button b, boolean selected) {
+        if (selected) {
+            styleButton(b, SELECTED, CONTROL_PRESS, ACCENT, ACCENT);
+        } else {
+            styleButton(b, CONTROL, CONTROL_PRESS, LINE, INK);
+        }
+        b.setSelected(selected);
+    }
+
     static EditText field(Context c, String hint) {
         EditText e = new EditText(c);
         e.setHint(hint);
         e.setTextColor(INK);
         e.setHintTextColor(DIM2);
-        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         e.setSingleLine(true);
+        e.setMinHeight(dp(c, 52));
         StateListDrawable s = new StateListDrawable();
         s.addState(new int[]{android.R.attr.state_focused},
-                bordered(c, INSET, ACCENT, 2));
-        s.addState(new int[]{}, bordered(c, INSET, 0xFF303030, 2));
+                bordered(c, INSET, ACCENT, RADIUS_BUTTON));
+        s.addState(new int[]{}, bordered(c, INSET, LINE, RADIUS_BUTTON));
         e.setBackground(s);
-        e.setPadding(dp(c, 10), dp(c, 9), dp(c, 10), dp(c, 9));
+        e.setPadding(dp(c, 12), dp(c, 10), dp(c, 12), dp(c, 10));
         return e;
     }
 
     static TextView label(Context c, String text) {
         TextView t = new TextView(c);
         t.setText(text);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         t.setTextColor(DIM);
-        t.setPadding(0, dp(c, 10), 0, dp(c, 4));
+        t.setPadding(0, dp(c, 10), 0, dp(c, 5));
+        return t;
+    }
+
+    static TextView helper(Context c, String text) {
+        TextView t = new TextView(c);
+        t.setText(text);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        t.setTextColor(DIM2);
+        t.setLineSpacing(0, 1.2f);
+        t.setPadding(0, dp(c, 6), 0, 0);
         return t;
     }
 
     static TextView section(Context c, String text) {
         TextView t = new TextView(c);
         t.setText(text.toUpperCase());
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        t.setLetterSpacing(0.08f);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        t.setLetterSpacing(0.09f);
         t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        t.setTextColor(DIM2);
-        t.setPadding(0, dp(c, 18), 0, dp(c, 8));
+        t.setTextColor(ACCENT);
+        t.setPadding(0, dp(c, 20), 0, dp(c, 8));
         return t;
     }
 

@@ -8,6 +8,7 @@ import android.util.Log;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -60,6 +61,10 @@ final class ObsClient {
     private Thread reader;
     private volatile boolean open;
     private volatile boolean userStopped;
+    /** Bumped on every connect/close so a stale reader thread from a
+     *  previous connection can neither report state nor close the new
+     *  connection's socket. */
+    private volatile int generation;
     private volatile Listener listener;
 
     void setListener(Listener listener) {
@@ -71,9 +76,10 @@ final class ObsClient {
     }
 
     void connect(String host, int port, String password, Listener listener) {
-        closeInternal();
+        closeInternal(true);
         userStopped = false;
         this.listener = listener;
+        final int gen = ++generation;
         postState("Connectant…", false, false);
         Thread t = new Thread(() -> {
             try {
@@ -88,19 +94,25 @@ final class ObsClient {
                     in = input;
                     out = output;
                 }
-                handshake(host, port);
+                handshake(input, output, host, port);
                 s.setSoTimeout(READ_TIMEOUT_MS);
+                if (gen != generation) {
+                    s.close();
+                    return;
+                }
                 open = true;
                 // The server sends Hello first; the read loop answers with Identify.
-                readLoop();
+                readLoop(gen, input);
             } catch (Exception e) {
-                if (!userStopped) {
-                    String msg = isTimeout(e)
-                            ? "El PC no respon. Es reconnecta automàticament…"
-                            : "No s'ha pogut connectar: " + shortMessage(e);
-                    postState(msg, false, true);
+                if (gen == generation) {
+                    if (!userStopped) {
+                        String msg = isTimeout(e)
+                                ? "El PC no respon. Es reconnecta automàticament…"
+                                : "No s'ha pogut connectar: " + shortMessage(e);
+                        postState(msg, false, true);
+                    }
+                    closeInternal(true);
                 }
-                closeInternal();
             }
         }, "obs-websocket");
         t.setDaemon(true);
@@ -116,21 +128,39 @@ final class ObsClient {
     /** The user disconnected: close without reporting a failure. */
     void disconnect() {
         userStopped = true;
-        closeInternal();
+        authPassword = null;
+        closeInternal(false);
     }
 
-    private void closeInternal() {
+    /** Activity is going away: also stop the writer thread. */
+    void close() {
+        disconnect();
+        writer.shutdown();
+    }
+
+    private void closeInternal(boolean notifyWaiting) {
+        generation++;
         open = false;
         Socket s = socket;
         socket = null;
+        in = null;
+        out = null;
         if (s != null) {
             try {
                 s.close();
             } catch (IOException ignored) {
             }
         }
+        java.util.List<Callback> pending;
         synchronized (callbackLock) {
+            pending = new java.util.ArrayList<>(waiting.values());
             waiting.clear();
+        }
+        if (notifyWaiting) {
+            // Empty comment = "connection went away", callers stay quiet.
+            for (Callback cb : pending) {
+                main.post(() -> cb.done(false, "", null));
+            }
         }
     }
 
@@ -160,15 +190,16 @@ final class ObsClient {
                     sendText(text);
                 } catch (Exception e) {
                     Log.d("LitscastObs", "send failed: " + e);
-                    if (cb != null) cb.done(false, shortMessage(e), null);
+                    if (cb != null) main.post(() -> cb.done(false, shortMessage(e), null));
                 }
             });
         } catch (Exception e) {
-            if (cb != null) cb.done(false, shortMessage(e), null);
+            if (cb != null) main.post(() -> cb.done(false, shortMessage(e), null));
         }
     }
 
-    private void handshake(String host, int port) throws Exception {
+    private void handshake(InputStream input, OutputStream output,
+                           String host, int port) throws Exception {
         byte[] nonce = new byte[16];
         new SecureRandom().nextBytes(nonce);
         String key = Base64.encodeToString(nonce, Base64.NO_WRAP);
@@ -179,13 +210,13 @@ final class ObsClient {
                 + "Sec-WebSocket-Key: " + key + "\r\n"
                 + "Sec-WebSocket-Version: 13\r\n\r\n";
         synchronized (writeLock) {
-            out.write(req.getBytes(StandardCharsets.US_ASCII));
-            out.flush();
+            output.write(req.getBytes(StandardCharsets.US_ASCII));
+            output.flush();
         }
         StringBuilder head = new StringBuilder();
         int prev = 0;
         while (true) {
-            int b = in.read();
+            int b = input.read();
             if (b < 0) throw new IOException("El servidor ha tancat la connexió");
             head.append((char) b);
             if (prev == '\r' && b == '\n' && head.length() >= 4) {
@@ -201,12 +232,12 @@ final class ObsClient {
         }
     }
 
-    private void readLoop() {
+    private void readLoop(int gen, InputStream input) {
         boolean identified = false;
         boolean reported = false;
         try {
             while (open) {
-                String text = readText();
+                String text = readText(input);
                 if (text == null) break;
                 JSONObject msg = new JSONObject(text);
                 int op = msg.optInt("op", -1);
@@ -221,7 +252,7 @@ final class ObsClient {
                         String password = authPassword;
                         if (password == null || password.isEmpty()) {
                             postState("Cal la contrasenya del servidor", false, false);
-                            closeInternal();
+                            closeInternal(true);
                             return;
                         }
                         String token = authentication(password,
@@ -256,6 +287,7 @@ final class ObsClient {
             }
         } catch (Exception e) {
             Log.d("LitscastObs", "read loop ended: " + e);
+            if (gen != generation) return;
             if (!userStopped) {
                 String msg = isTimeout(e)
                         ? "El PC no respon. Es reconnecta automàticament…"
@@ -264,10 +296,13 @@ final class ObsClient {
                 reported = true;
             }
         }
+        if (gen != generation) return;
         boolean wasOpen = open;
         open = false;
         Socket s = socket;
         socket = null;
+        in = null;
+        out = null;
         if (s != null) {
             try {
                 s.close();
@@ -345,38 +380,48 @@ final class ObsClient {
         }
     }
 
-    private String readText() throws Exception {
+    private String readText(InputStream input) throws Exception {
+        ByteArrayOutputStream fragments = null;
         while (open) {
-            int b0 = in.read();
+            int b0 = input.read();
             if (b0 < 0) return null;
-            int b1 = in.read();
+            int b1 = input.read();
             if (b1 < 0) return null;
             int opcode = b0 & 0x0F;
             boolean masked = (b1 & 0x80) != 0;
             long len = b1 & 0x7F;
             if (len == 126) {
-                len = ((long) readByte() << 8) | readByte();
+                len = ((long) readByte(input) << 8) | readByte(input);
             } else if (len == 127) {
                 len = 0;
-                for (int i = 0; i < 8; i++) len = (len << 8) | readByte();
+                for (int i = 0; i < 8; i++) len = (len << 8) | readByte(input);
             }
-            if (len > 16 * 1024 * 1024) throw new IOException("Missatge massa gran");
+            if (len < 0 || len > 16 * 1024 * 1024) throw new IOException("Missatge massa gran");
             byte[] mask = null;
             if (masked) {
                 mask = new byte[4];
-                readFully(mask, 4);
+                readFully(input, mask, 4);
             }
             byte[] payload = new byte[(int) len];
-            readFully(payload, payload.length);
+            readFully(input, payload, payload.length);
             if (mask != null) {
                 for (int i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
             }
+            boolean fin = (b0 & 0x80) != 0;
             if (opcode == 0x9) { // ping -> pong
                 sendControl(0xA, payload);
             } else if (opcode == 0x8) { // close
                 return null;
-            } else if (opcode == 0x1 || opcode == 0x0) {
-                return new String(payload, StandardCharsets.UTF_8);
+            } else if (opcode == 0x1) {
+                if (fin) return new String(payload, StandardCharsets.UTF_8);
+                fragments = new ByteArrayOutputStream();
+                fragments.write(payload);
+            } else if (opcode == 0x0 && fragments != null) {
+                fragments.write(payload);
+                if (fragments.size() > 16 * 1024 * 1024) {
+                    throw new IOException("Missatge massa gran");
+                }
+                if (fin) return new String(fragments.toByteArray(), StandardCharsets.UTF_8);
             }
             // Binary, pong and other frames are ignored.
         }
@@ -402,16 +447,16 @@ final class ObsClient {
         }
     }
 
-    private int readByte() throws IOException {
-        int b = in.read();
+    private int readByte(InputStream input) throws IOException {
+        int b = input.read();
         if (b < 0) throw new IOException("Connexió tancada");
         return b;
     }
 
-    private void readFully(byte[] buf, int len) throws IOException {
+    private void readFully(InputStream input, byte[] buf, int len) throws IOException {
         int got = 0;
         while (got < len) {
-            int n = in.read(buf, got, len - got);
+            int n = input.read(buf, got, len - got);
             if (n < 0) throw new IOException("Connexió tancada");
             got += n;
         }

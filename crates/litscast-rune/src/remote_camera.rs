@@ -105,28 +105,26 @@ fn new_room(s: &mut App) {
 }
 
 fn new_code(length: usize, alphabet: &str) -> String {
-    use std::hash::{BuildHasher, Hasher};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0x9e3779b97f4a7c15);
     let alphabet: Vec<char> = alphabet.chars().collect();
-    if alphabet.is_empty() {
+    if alphabet.is_empty() || length == 0 {
         return String::new();
     }
+    // Room names and passwords are credentials: draw them from the OS
+    // random generator, rejecting bytes that would bias the choice.
+    // Failing loudly beats minting a guessable password.
+    let limit = 256 - (256 % alphabet.len());
     let mut out = String::with_capacity(length);
-    let mut value = 0u64;
-    for _ in 0..length {
-        if value == 0 {
-            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-            hasher.write_u64(COUNTER.fetch_add(0x9e3779b97f4a7c15, Ordering::Relaxed));
-            if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-                hasher.write_u128(now.as_nanos());
+    let mut bytes = [0u8; 32];
+    while out.chars().count() < length {
+        getrandom::fill(&mut bytes).expect("the OS random generator is unavailable");
+        for byte in bytes {
+            if usize::from(byte) < limit {
+                out.push(alphabet[usize::from(byte) % alphabet.len()]);
+                if out.chars().count() == length {
+                    break;
+                }
             }
-            hasher.write_u32(std::process::id());
-            value = hasher.finish() | 1;
         }
-        let index = (value as usize) % alphabet.len();
-        out.push(alphabet[index]);
-        value /= alphabet.len() as u64;
     }
     out
 }

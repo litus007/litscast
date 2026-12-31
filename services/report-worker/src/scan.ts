@@ -9,7 +9,10 @@
 
 const APPLE_PASSWORD = /(?<![a-z-])[a-z]{4}-[a-z]{4}-[a-z]{4}-[a-z]{4}(?![a-z-])/g;
 const FIXED: [string, RegExp][] = [
-  ["an AWS access key", /AKIA[0-9A-Z]{16}/],
+  ["an AWS access key", /(?:AKIA|ASIA)[0-9A-Z]{16}/],
+  ["a Slack token", /xox[baprs]-[A-Za-z0-9-]{10,}/],
+  ["a Google API key", /AIza[0-9A-Za-z_-]{35}/],
+  ["an age secret key", /AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{20,}/],
   ["a GitHub token", /gh[pousr]_[A-Za-z0-9]{30}/],
   ["a GitHub token", /github_pat_[A-Za-z0-9_]{30}/],
   ["an API key", /sk-[A-Za-z0-9_-]{30}/],

@@ -1524,6 +1524,8 @@ fn publish(
     shared.set_state(StreamState::Live, None);
     let mut base: Option<Time> = None;
     let mut sent_config: Option<Arc<Vec<u8>>> = None;
+    // Reused for every video frame on this connection (see flv::avc_frame_into).
+    let mut video_body: Vec<u8> = Vec::new();
     let mut next_poll = Instant::now() + POLL_INTERVAL;
     let mut rate = Rate {
         total: Some(shared.bytes_sent.load(Ordering::Relaxed)),
@@ -1595,11 +1597,13 @@ fn publish(
                     }
                     // Nothing decodes before the configuration.
                     if sent_config.is_some() {
-                        let body = flv::avc_frame(keyframe, 0, &media.data);
+                        flv::avc_frame_into(&mut video_body, keyframe, 0, &media.data);
                         let Some(write) = output.begin(media.cover) else {
                             continue;
                         };
-                        connection.send_video(timestamp, &body).inspect_err(lost)?;
+                        connection
+                            .send_video(timestamp, &video_body)
+                            .inspect_err(lost)?;
                         write.shown();
                         writes.record(Instant::now());
                         rate.video += media.data.len() as u64;

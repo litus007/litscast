@@ -38,6 +38,12 @@ public class StreamService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        // Bad stream key: the engine will not reconnect, so do not keep
+        // the foreground service (camera/mic/notification) alive.
+        Engine.get().setFatalListener(() -> {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+        });
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) {
             NotificationChannel channel = new NotificationChannel(
@@ -59,6 +65,10 @@ public class StreamService extends Service {
                 .setContentText(getString(R.string.notification_text))
                 .setContentIntent(openPi)
                 .setOngoing(true)
+                // Real elapsed time of the session, ticking in the shade.
+                .setWhen(System.currentTimeMillis())
+                .setShowWhen(true)
+                .setUsesChronometer(true)
                 .addAction(new Notification.Action.Builder(null, "Atura", stopPi).build())
                 .build();
     }
@@ -97,7 +107,11 @@ public class StreamService extends Service {
         String url = intent.getStringExtra(EXTRA_URL);
 
         if (ACTION_START_SCREEN.equals(action)) {
-            enterForeground(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            boolean systemAudio = intent.getBooleanExtra(EXTRA_SYSTEM_AUDIO, false);
+            // Microphone capture needs its own foreground type on Android 14+.
+            int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                    | (systemAudio ? 0 : ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            enterForeground(type);
             int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
             Intent data = intent.getParcelableExtra(EXTRA_DATA, Intent.class);
             MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
@@ -109,27 +123,39 @@ public class StreamService extends Service {
                 stopSelf();
                 return START_NOT_STICKY;
             }
-            boolean systemAudio = intent.getBooleanExtra(EXTRA_SYSTEM_AUDIO, false);
-            if (engine.prepareScreen(this, projection, systemAudio, width, height, bitrate, fps) && url != null) {
-                engine.startStream(url);
-            }
+            boolean started = url != null
+                    && engine.prepareScreen(this, projection, systemAudio, width, height, bitrate, fps)
+                    && engine.startStream(url);
+            if (!started && !engine.isActive()) shutdown();
         } else if (ACTION_START_CAMERA.equals(action)) {
             int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
                     | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
             enterForeground(type);
             boolean dualCamera = intent.getBooleanExtra(EXTRA_DUAL_CAMERA, false);
-            if (engine.prepareCamera(this, width, height, bitrate, fps, dualCamera) && url != null) {
-                engine.startStream(url);
-            }
+            boolean started = url != null
+                    && engine.prepareCamera(this, width, height, bitrate, fps, dualCamera)
+                    && engine.startStream(url);
+            // startStream can fail into the auto-reconnect loop; only give
+            // up the foreground service when nothing is trying any more.
+            if (!started && !engine.isActive()) shutdown();
+        } else {
+            stopSelf();
         }
         return START_NOT_STICKY;
+    }
+
+    private void shutdown() {
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
     }
 
     @Override
     public void onDestroy() {
         Engine engine = Engine.get();
+        engine.setFatalListener(null);
         engine.stopStream();
         engine.release();
+        stopForeground(STOP_FOREGROUND_REMOVE);
         super.onDestroy();
     }
 

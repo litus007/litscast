@@ -14,6 +14,7 @@ set -eu
 export LITSCAST_CALIBRATION=off
 here="$(cd "$(dirname "$0")" && pwd)"
 bin="${LITSCAST_BIN:-$here/../target/release}"
+[ -f "$here/native-app-target.sh" ] || { echo "snapshot.sh: scripts/native-app-target.sh is missing from this checkout" >&2; exit 2; }
 . "$here/native-app-target.sh"
 work="$(mktemp -d "${TMPDIR:-/tmp}/litscast-snapshot.XXXXXX")"
 export LITSCAST_SOCKET="$work/engine.sock"
