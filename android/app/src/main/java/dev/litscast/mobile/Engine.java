@@ -22,7 +22,7 @@ import com.pedro.library.generic.GenericStream;
  * Motor únic de Litscast per a Android. Fa servir RootEncoder (MediaCodec +
  * RTMP/RTMPS) amb dues fonts de vídeo: pantalla del mòbil o càmera.
  */
-public final class Engine implements ConnectChecker {
+public final class Engine {
 
     public interface Listener {
         void status(String message, boolean streaming);
@@ -41,14 +41,134 @@ public final class Engine implements ConnectChecker {
     private SurfaceFilterRender secondaryFilter;
     private MediaProjection projection;
     private Listener listener;
-    private boolean prepared;
-    private boolean streaming;
+    private volatile boolean prepared;
+    private volatile boolean streaming;
+    private volatile ConnectChecker activeCallbacks;
     private volatile boolean dualCameraOpened;
     private volatile boolean dualCameraFailed;
     private volatile Camera2Source dualCameraSource;
     private String lastUrl;
+    private volatile boolean wantStreaming;
+    private volatile boolean rotating;
+    private boolean reconnecting;
+    private int retryAttempt;
+    private Context camContext;
+    private int camWidth;
+    private int camHeight;
+    private int camBitrate;
+    private int camFps;
+    private boolean camDual;
+    private boolean cameraMode;
+    private TextureView previewView;
+    private final android.os.Handler reconnectHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable reconnectTask = new Runnable() {
+        @Override
+        public void run() {
+            reconnectNow();
+        }
+    };
+
+    private void reconnectNow() {
+        reconnecting = false;
+        if (!wantStreaming || rotating) return;
+        String url = lastUrl;
+        if (url == null || url.isEmpty()) return;
+        if (cameraMode && camContext != null) {
+            boolean ok = restartCamera(camContext, camWidth, camHeight, camBitrate, camFps,
+                    camDual, previewView, url);
+            if (!ok) {
+                wantStreaming = true;
+                lastUrl = url;
+                scheduleReconnect("No s'ha pogut reconnectar");
+            }
+            return;
+        }
+        if (stream == null || !prepared || streaming) return;
+        try {
+            streaming = true;
+            stream.startStream(url);
+            reportStatus("Reconnectant amb el servidor…", true);
+        } catch (Exception e) {
+            streaming = false;
+            scheduleReconnect("No s'ha pogut reconnectar");
+        }
+    }
 
     private Engine() {
+    }
+
+    private ConnectChecker callbacks() {
+        StreamCallbacks cb = new StreamCallbacks(this);
+        activeCallbacks = cb;
+        return cb;
+    }
+
+    private boolean isCurrent(ConnectChecker cb) {
+        return activeCallbacks == cb;
+    }
+
+    private static final class StreamCallbacks implements ConnectChecker {
+        private final Engine engine;
+
+        StreamCallbacks(Engine engine) {
+            this.engine = engine;
+        }
+
+        @Override
+        public void onConnectionStarted(String url) {
+            if (engine.isCurrent(this)) engine.onConnectionStarted(url);
+        }
+
+        @Override
+        public void onConnectionSuccess() {
+            if (engine.isCurrent(this)) engine.onConnectionSuccess();
+        }
+
+        @Override
+        public void onConnectionFailed(String reason) {
+            if (engine.isCurrent(this)) engine.onConnectionFailed(reason);
+        }
+
+        @Override
+        public void onNewBitrate(long bitrate) {
+            if (engine.isCurrent(this)) engine.onNewBitrate(bitrate);
+        }
+
+        @Override
+        public void onDisconnect() {
+            if (engine.isCurrent(this)) engine.onDisconnect();
+        }
+
+        @Override
+        public void onAuthError() {
+            if (engine.isCurrent(this)) engine.onAuthError();
+        }
+
+        @Override
+        public void onAuthSuccess() {
+            if (engine.isCurrent(this)) engine.onAuthSuccess();
+        }
+    }
+
+    private void cancelReconnect() {
+        reconnectHandler.removeCallbacks(reconnectTask);
+        reconnecting = false;
+    }
+
+    private void scheduleReconnect(String message) {
+        if (!wantStreaming || rotating || lastUrl == null || lastUrl.isEmpty()) return;
+        if (reconnecting) return;
+        reconnecting = true;
+        retryAttempt++;
+        long delay = Math.min(1000L * retryAttempt, 5000L);
+        reportStatus(message + " · reintent en " + (delay / 1000) + " s", true);
+        reconnectHandler.removeCallbacks(reconnectTask);
+        reconnectHandler.postDelayed(reconnectTask, delay);
+    }
+
+    public boolean isActive() {
+        return streaming || wantStreaming;
     }
 
     public void setListener(Listener listener) {
@@ -85,8 +205,15 @@ public final class Engine implements ConnectChecker {
         try {
             release();
             lastUrl = null;
+            cameraMode = true;
+            camContext = context.getApplicationContext();
+            camWidth = width;
+            camHeight = height;
+            camBitrate = bitrate;
+            camFps = fps;
+            camDual = dualCamera;
             camera = new Camera2Source(context);
-            stream = new GenericStream(context, this, camera, new MicrophoneSource());
+            stream = new GenericStream(context, callbacks(), camera, new MicrophoneSource());
             prepared = stream.prepareVideo(width, height, bitrate, fps)
                     && stream.prepareAudio(44100, true, 128000, true, true);
             if (prepared && dualCamera) {
@@ -154,11 +281,14 @@ public final class Engine implements ConnectChecker {
                                  int width, int height, int bitrate, int fps) {
         try {
             release();
+            lastUrl = null;
+            cameraMode = false;
+            camContext = null;
             projection = mediaProjection;
             AudioSource audio = (systemAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
                     ? new InternalAudioSource(mediaProjection, null)
                     : new MicrophoneSource();
-            stream = new GenericStream(context, this, new ScreenSource(context, mediaProjection), audio);
+            stream = new GenericStream(context, callbacks(), new ScreenSource(context, mediaProjection), audio);
             // MediaProjection només envia fotogrames quan la pantalla canvia.
             stream.getGlInterface().setForceRender(true, fps);
             prepared = stream.prepareVideo(width, height, bitrate, fps)
@@ -179,6 +309,7 @@ public final class Engine implements ConnectChecker {
         if (stream == null || camera == null || view == null) return;
         try {
             if (!view.isAvailable()) return;
+            previewView = view;
             if (!stream.isOnPreview()) stream.startPreview(view);
         } catch (Exception e) {
             reportStatus("No s'ha pogut iniciar la previsualització: " + e.getMessage(), false);
@@ -186,6 +317,7 @@ public final class Engine implements ConnectChecker {
     }
 
     public void detachPreview() {
+        previewView = null;
         if (stream == null || camera == null) return;
         try {
             if (stream.isOnPreview()) stream.stopPreview();
@@ -207,20 +339,27 @@ public final class Engine implements ConnectChecker {
     public boolean startStream(String url) {
         if (stream == null || !prepared || streaming) return false;
         try {
+            cancelReconnect();
             lastUrl = url;
+            wantStreaming = true;
+            retryAttempt = 0;
             streaming = true;
             stream.startStream(url);
             reportStatus("Connectant amb el servidor…", true);
             return true;
         } catch (Exception e) {
             streaming = false;
-            reportStatus("No s'ha pogut iniciar la retransmissió: " + e.getMessage(), false);
+            reportStatus("No s'ha pogut iniciar la retransmissió: " + e.getMessage(), true);
+            scheduleReconnect("No s'ha pogut iniciar la retransmissió");
             return false;
         }
     }
 
     public boolean stopStream() {
-        boolean was = streaming;
+        boolean was = streaming || wantStreaming;
+        wantStreaming = false;
+        cancelReconnect();
+        retryAttempt = 0;
         streaming = false;
         if (stream != null) {
             try {
@@ -232,24 +371,37 @@ public final class Engine implements ConnectChecker {
     }
 
     /**
-     * Torna a preparar la càmera amb la mida d'un gir (720×1280 vertical o
-     * 1280×720 apaïsat). Si ja s'estava retransmetent, atura, canvia la mida
-     * i torna a connectar tot sol.
+     * Torna a preparar la càmera amb una mida i qualitat noves i reconnecta el
+     * directe si estava actiu. Serveix per girar el mòbil, canviar de perfil i
+     * recuperar-se d'una desconnexió.
      */
-    public boolean rotateCamera(Context context, int width, int height, int bitrate, int fps,
-                                boolean dualCamera, TextureView preview) {
-        boolean live = streaming;
-        String url = lastUrl;
-        stopStream();
-        release();
-        boolean ok = prepareCamera(context, width, height, bitrate, fps, dualCamera);
-        if (!ok) return false;
-        if (preview != null && preview.isAvailable()) attachPreview(preview);
-        if (live && url != null && !url.isEmpty()) startStream(url);
-        return true;
+    private boolean restartCamera(Context context, int width, int height, int bitrate, int fps,
+                                  boolean dualCamera, TextureView preview, String url) {
+        rotating = true;
+        try {
+            stopStream();
+            boolean ok = prepareCamera(context, width, height, bitrate, fps, dualCamera);
+            if (!ok) return false;
+            if (preview != null && preview.isAvailable()) attachPreview(preview);
+            if (url != null && !url.isEmpty()) startStream(url);
+            return true;
+        } finally {
+            rotating = false;
+        }
+    }
+
+    public boolean restartCamera(Context context, int width, int height, int bitrate, int fps,
+                                 boolean dualCamera, TextureView preview) {
+        boolean live = streaming || wantStreaming;
+        return restartCamera(context, width, height, bitrate, fps, dualCamera, preview,
+                live ? lastUrl : null);
     }
 
     public void release() {
+        activeCallbacks = null;
+        wantStreaming = false;
+        cancelReconnect();
+        retryAttempt = 0;
         streaming = false;
         prepared = false;
         camera = null;
@@ -282,42 +434,54 @@ public final class Engine implements ConnectChecker {
         }
     }
 
-    // ConnectChecker
+    // Callbacks del flux actiu
 
-    @Override
-    public void onConnectionStarted(String url) {
-        reportStatus("Connectant amb el servidor…", true);
+    private void onConnectionStarted(String url) {
+        if (rotating) return;
+        reportStatus("Connectant amb el servidor…", wantStreaming || streaming);
     }
 
-    @Override
-    public void onConnectionSuccess() {
+    private void onConnectionSuccess() {
+        if (rotating) return;
+        reconnecting = false;
+        retryAttempt = 0;
         reportStatus("En directe!", true);
     }
 
-    @Override
-    public void onConnectionFailed(String reason) {
+    private void onConnectionFailed(String reason) {
+        if (rotating) return;
         streaming = false;
-        reportStatus("La connexió ha fallat: " + reason, false);
+        if (wantStreaming) {
+            scheduleReconnect("La connexió ha fallat");
+        } else {
+            reportStatus("La connexió ha fallat: " + reason, false);
+        }
     }
 
-    @Override
-    public void onNewBitrate(long bitrate) {
-        if (streaming) reportStatus("En directe · " + (bitrate / 1000) + " kb/s", true);
+    private void onNewBitrate(long bitrate) {
+        if (!rotating && streaming && wantStreaming) {
+            reportStatus("En directe · " + (bitrate / 1000) + " kb/s", true);
+        }
     }
 
-    @Override
-    public void onDisconnect() {
+    private void onDisconnect() {
+        if (rotating) return;
         streaming = false;
-        reportStatus("Retransmissió aturada.", false);
+        if (wantStreaming) {
+            scheduleReconnect("S'ha perdut la connexió");
+        } else {
+            reportStatus("Retransmissió aturada.", false);
+        }
     }
 
-    @Override
-    public void onAuthError() {
+    private void onAuthError() {
+        if (rotating) return;
         streaming = false;
+        wantStreaming = false;
+        cancelReconnect();
         reportStatus("Clau o autenticació incorrecta.", false);
     }
 
-    @Override
-    public void onAuthSuccess() {
+    private void onAuthSuccess() {
     }
 }

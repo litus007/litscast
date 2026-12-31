@@ -12,10 +12,13 @@ import android.graphics.Color;
 import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
+import android.util.Range;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.TextureView;
@@ -67,6 +70,9 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
     private boolean pendingCamera = false;
     private Button settingsButton;
     private Button chatButton;
+    private FrameLayout previewBox;
+    private LinearLayout emitTop;
+    private LinearLayout emitActions;
     private LinearLayout settingsPanel;
     private LinearLayout chatPanel;
     private EditText chatField;
@@ -144,6 +150,7 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
         obs.setListener(this);
         setContentView(buildUi());
         loadPrefs();
+        updateOrientationLayout();
     }
 
     private LinearLayout row() {
@@ -271,14 +278,12 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
         LinearLayout root = column();
         root.setPadding(dp(12), dp(10), dp(12), dp(20));
 
-        FrameLayout previewBox = new FrameLayout(this);
+        previewBox = new FrameLayout(this);
         previewBox.setBackground(Theme.bordered(this, Theme.STAGE, Theme.LINE, 2));
-        LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(220));
-        previewBox.setLayoutParams(previewLp);
         preview = new TextureView(this);
         previewBox.addView(preview, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER));
         preview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override
             public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
@@ -307,13 +312,16 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
                 Gravity.BOTTOM | Gravity.START);
         statusLp.setMargins(dp(8), 0, dp(8), dp(8));
         previewBox.addView(statusText, statusLp);
-        root.addView(previewBox);
+
+        emitTop = column();
+        emitTop.addView(previewBox);
+        emitActions = column();
 
         startButton = Theme.primary(this, "Inicia la retransmissió");
         startButton.setOnClickListener(v -> onStartStop());
         LinearLayout.LayoutParams startLp = Theme.matchWrap();
         startLp.topMargin = dp(10);
-        root.addView(startButton, startLp);
+        emitActions.addView(startButton, startLp);
 
         LinearLayout tools = row();
         tools.setPadding(0, dp(8), 0, 0);
@@ -334,7 +342,9 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         tool3.setMargins(dp(6), 0, 0, 0);
         tools.addView(chatButton, tool3);
-        root.addView(tools);
+        emitActions.addView(tools);
+        emitTop.addView(emitActions);
+        root.addView(emitTop);
 
         chatPanel = column();
         chatPanel.setVisibility(View.GONE);
@@ -392,6 +402,7 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
         settingsPanel.addView(dualCamera, dualLp);
 
         autoVertical = check("Vertical automàtic en tombar el mòbil (9:16)");
+        autoVertical.setOnCheckedChangeListener((b, c) -> updateOrientationLayout());
         LinearLayout.LayoutParams avLp = Theme.matchWrap();
         avLp.topMargin = dp(2);
         settingsPanel.addView(autoVertical, avLp);
@@ -399,19 +410,17 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
         settingsPanel.addView(Theme.section(this, "Perfils"));
         LinearLayout profiles = row();
         Button simpleProfile = Theme.secondary(this, "Senzill");
-        simpleProfile.setOnClickListener(v -> applyProfile(4500, 30));
+        simpleProfile.setOnClickListener(v -> applyProfile(4500, 60));
         profiles.addView(simpleProfile, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        Button highProfile = Theme.secondary(this, "Alta");
-        highProfile.setOnClickListener(v -> applyProfile(6000, 30));
+        Button highProfile = Theme.secondary(this, "Alta 60");
+        highProfile.setOnClickListener(v -> applyProfile(8000, 60));
         LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         p2.setMargins(dp(6), 0, 0, 0);
         profiles.addView(highProfile, p2);
         Button verticalProfile = Theme.secondary(this, "Vertical");
         verticalProfile.setOnClickListener(v -> {
             autoVertical.setChecked(true);
-            bitrateField.setText("4500");
-            fpsField.setText("30");
-            toast("Vertical 9:16 activat: en tombar el mòbil, el directe passa sol a 720×1280.");
+            applyProfile(6000, 60);
         });
         LinearLayout.LayoutParams p3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         p3.setMargins(dp(6), 0, 0, 0);
@@ -435,7 +444,7 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
         LinearLayout bitrateBox = column();
         bitrateBox.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         bitrateBox.addView(Theme.label(this, "Bits per segon (kb/s)"));
-        bitrateField = Theme.field(this, "2500");
+        bitrateField = Theme.field(this, "6000");
         bitrateField.setInputType(InputType.TYPE_CLASS_NUMBER);
         bitrateBox.addView(bitrateField);
         quality.addView(bitrateBox);
@@ -444,7 +453,7 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
         fpsBox.setPadding(dp(8), 0, 0, 0);
         fpsBox.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         fpsBox.addView(Theme.label(this, "Fotogrames per segon"));
-        fpsField = Theme.field(this, "30");
+        fpsField = Theme.field(this, "60");
         fpsField.setInputType(InputType.TYPE_CLASS_NUMBER);
         fpsBox.addView(fpsField);
         quality.addView(fpsBox);
@@ -470,13 +479,13 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
     private void toggleSettings() {
         boolean show = settingsPanel.getVisibility() != View.VISIBLE;
         settingsPanel.setVisibility(show ? View.VISIBLE : View.GONE);
-        settingsButton.setText(show ? "Amaga els ajustos" : "Ajustos");
+        settingsButton.setText(show ? "Tanca" : "Ajustos");
     }
 
     private void toggleChat() {
         boolean show = chatPanel.getVisibility() != View.VISIBLE;
         chatPanel.setVisibility(show ? View.VISIBLE : View.GONE);
-        chatButton.setText(show ? "Amaga el xat" : "Xat");
+        chatButton.setText(show ? "Tanca xat" : "Xat");
         if (show && !chatField.getText().toString().trim().isEmpty()) loadChat();
     }
 
@@ -1054,8 +1063,8 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
 
     private void loadPrefs() {
         urlField.setText(prefs.getString("url", ""));
-        bitrateField.setText(String.valueOf(prefs.getInt("bitrate", 2500)));
-        fpsField.setText(String.valueOf(prefs.getInt("fps", 30)));
+        bitrateField.setText(String.valueOf(prefs.getInt("bitrate", 6000)));
+        fpsField.setText(String.valueOf(prefs.getInt("fps", 60)));
         systemAudio.setChecked(prefs.getBoolean("systemAudio", false));
         dualCamera.setChecked(prefs.getBoolean("dualCamera", false));
         autoVertical.setChecked(prefs.getBoolean("autoVertical", true));
@@ -1071,8 +1080,8 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
     private void savePrefs() {
         prefs.edit()
                 .putString("url", urlField.getText().toString().trim())
-                .putInt("bitrate", parseInt(bitrateField.getText().toString(), 2500))
-                .putInt("fps", parseInt(fpsField.getText().toString(), 30))
+                .putInt("bitrate", parseInt(bitrateField.getText().toString(), 6000))
+                .putInt("fps", parseInt(fpsField.getText().toString(), 60))
                 .putBoolean("systemAudio", systemAudio.isChecked())
                 .putBoolean("dualCamera", dualCamera.isChecked())
                 .putBoolean("autoVertical", autoVertical != null && autoVertical.isChecked())
@@ -1095,6 +1104,66 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
         flipButton.setVisibility(previewVisible ? View.VISIBLE : View.GONE);
         systemAudio.setVisibility(screen ? View.VISIBLE : View.GONE);
         dualCamera.setVisibility(screen ? View.GONE : View.VISIBLE);
+        updateOrientationLayout();
+    }
+
+    private void updateOrientationLayout() {
+        if (emitTop == null || previewBox == null || emitActions == null || preview == null
+                || startButton == null || modeCamera == null) {
+            return;
+        }
+        boolean portrait = isPortrait();
+        boolean vertical = modeCamera.isChecked() && autoVertical != null
+                && autoVertical.isChecked() && portrait;
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int boxWpx;
+        int boxHpx;
+        if (portrait) {
+            emitTop.setOrientation(LinearLayout.VERTICAL);
+            boxWpx = Math.max(dp(120), screenW - dp(24));
+            boxHpx = vertical ? dp(330) : Math.round(boxWpx * 9f / 16f);
+            previewBox.setLayoutParams(new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, boxHpx));
+            emitActions.setLayoutParams(new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
+            emitActions.setGravity(Gravity.TOP);
+            LinearLayout.LayoutParams sLp = (LinearLayout.LayoutParams) startButton.getLayoutParams();
+            if (sLp != null) {
+                sLp.topMargin = dp(10);
+                startButton.setLayoutParams(sLp);
+            }
+        } else {
+            emitTop.setOrientation(LinearLayout.HORIZONTAL);
+            int available = Math.max(dp(240), screenW - dp(24));
+            boxWpx = Math.min(dp(291), Math.round(available * 0.40f));
+            boxHpx = Math.round(boxWpx * 9f / 16f);
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(boxWpx, boxHpx);
+            pLp.rightMargin = dp(10);
+            previewBox.setLayoutParams(pLp);
+            emitActions.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            emitActions.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams sLp = (LinearLayout.LayoutParams) startButton.getLayoutParams();
+            if (sLp != null) {
+                sLp.topMargin = 0;
+                startButton.setLayoutParams(sLp);
+            }
+        }
+        float aspect = vertical ? 9f / 16f : 16f / 9f;
+        int previewW;
+        int previewH;
+        if (boxWpx / (float) boxHpx > aspect) {
+            previewH = boxHpx;
+            previewW = Math.round(boxHpx * aspect);
+        } else {
+            previewW = boxWpx;
+            previewH = Math.round(boxWpx / aspect);
+        }
+        preview.setLayoutParams(new FrameLayout.LayoutParams(
+                previewW, previewH, Gravity.CENTER));
+        previewBox.requestLayout();
+        emitTop.requestLayout();
     }
 
     private boolean streaming() {
@@ -1134,8 +1203,8 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
             urlField.requestFocus();
             return;
         }
-        int bitrate = parseInt(bitrateField.getText().toString(), 2500);
-        int fps = parseInt(fpsField.getText().toString(), 30);
+        int bitrate = parseInt(bitrateField.getText().toString(), 6000);
+        int fps = parseInt(fpsField.getText().toString(), 60);
         if (bitrate < 300 || bitrate > 20000) {
             toast("Els kb/s han d'estar entre 300 i 20000.");
             return;
@@ -1143,6 +1212,10 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
         if (fps < 10 || fps > 60) {
             toast("Els fotogrames per segon han d'estar entre 10 i 60.");
             return;
+        }
+        int actualFps = modeCamera.isChecked() ? supportedFps(fps) : fps;
+        if (actualFps < fps) {
+            toast("Aquest mòbil arriba a " + actualFps + " fps; el directe va a " + actualFps + " fps.");
         }
         savePrefs();
         if (settingsPanel.getVisibility() == View.VISIBLE) {
@@ -1201,12 +1274,42 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
     }
 
     private int bandwidth() {
-        int kbps = parseInt(bitrateField.getText().toString(), 2500);
+        int kbps = parseInt(bitrateField.getText().toString(), 6000);
         return kbps * 1000;
     }
 
     private int frameRate() {
-        return parseInt(fpsField.getText().toString(), 30);
+        return parseInt(fpsField.getText().toString(), 60);
+    }
+
+    /** Màxim de fotogrames que la càmera del darrere pot donar de debò. */
+    private int supportedFps(int requested) {
+        try {
+            CameraManager cm = getSystemService(CameraManager.class);
+            if (cm == null) return requested;
+            String cameraId = null;
+            for (String id : cm.getCameraIdList()) {
+                Integer facing = cm.getCameraCharacteristics(id)
+                        .get(CameraCharacteristics.LENS_FACING);
+                if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK) {
+                    cameraId = id;
+                    break;
+                }
+                if (cameraId == null) cameraId = id;
+            }
+            if (cameraId == null) return requested;
+            Range<Integer>[] ranges = cm.getCameraCharacteristics(cameraId)
+                    .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            int max = 0;
+            if (ranges != null) {
+                for (Range<Integer> r : ranges) {
+                    if (r.getUpper() != null && r.getUpper() > max) max = r.getUpper();
+                }
+            }
+            if (max > 0) return Math.min(requested, max);
+        } catch (Exception ignored) {
+        }
+        return requested;
     }
 
     private boolean isPortrait() {
@@ -1220,13 +1323,31 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
     private void applyProfile(int kbps, int fps) {
         bitrateField.setText(String.valueOf(kbps));
         fpsField.setText(String.valueOf(fps));
-        toast("Perfil aplicat: " + kbps + " kb/s · " + fps + " fps");
+        savePrefs();
+        int actualFps = modeCamera.isChecked() ? supportedFps(fps) : fps;
+        if (modeCamera.isChecked() && Engine.get().isPrepared() && Engine.get().isActive()) {
+            status("Aplicant el perfil al directe…", true);
+            restartCamera(kbps, actualFps);
+        }
+        toast(actualFps < fps
+                ? "Perfil aplicat: " + kbps + " kb/s · " + actualFps
+                    + " fps (màxim del mòbil)"
+                : "Perfil aplicat: " + kbps + " kb/s · " + fps + " fps");
+    }
+
+    private void restartCamera(int kbps, int fps) {
+        boolean vertical = isPortrait() && autoVertical.isChecked();
+        int width = vertical ? 720 : 1280;
+        int height = vertical ? 1280 : 720;
+        Engine.get().restartCamera(this, width, height, kbps * 1000, fps,
+                dualCamera.isChecked(), preview);
     }
 
     private Intent baseServiceIntent(String action) {
         boolean vertical = modeCamera.isChecked() && verticalNow();
         int width = vertical ? 720 : 1280;
         int height = vertical ? 1280 : 720;
+        int fps = modeCamera.isChecked() ? supportedFps(frameRate()) : frameRate();
         lastPortrait = isPortrait();
         return new Intent(this, StreamService.class)
                 .setAction(action)
@@ -1234,7 +1355,7 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
                 .putExtra(StreamService.EXTRA_WIDTH, width)
                 .putExtra(StreamService.EXTRA_HEIGHT, height)
                 .putExtra(StreamService.EXTRA_BITRATE, bandwidth())
-                .putExtra(StreamService.EXTRA_FPS, frameRate())
+                .putExtra(StreamService.EXTRA_FPS, fps)
                 .putExtra(StreamService.EXTRA_DUAL_CAMERA,
                         modeCamera.isChecked() && dualCamera.isChecked());
     }
@@ -1252,11 +1373,10 @@ public class MainActivity extends Activity implements Engine.Listener, ObsClient
         Engine engine = Engine.get();
         if (!engine.isPrepared()) return;
         savePrefs();
-        boolean live = streaming();
-        int width = portrait ? 720 : 1280;
-        int height = portrait ? 1280 : 720;
+        boolean live = engine.isActive();
+        updateOrientationLayout();
         status(portrait ? "Canviant el directe a vertical (720×1280)…" : "Canviant el directe a apaïsat (1280×720)…", live);
-        engine.rotateCamera(this, width, height, bandwidth(), frameRate(), dualCamera.isChecked(), preview);
+        restartCamera(bandwidth() / 1000, supportedFps(frameRate()));
     }
 
     private void startCameraService() {

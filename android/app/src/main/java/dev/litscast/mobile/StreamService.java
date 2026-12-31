@@ -128,9 +128,8 @@ public class StreamService extends Service {
     @Override
     public void onDestroy() {
         Engine engine = Engine.get();
-        if (engine.isStreaming()) {
-            engine.stopStream();
-        }
+        engine.stopStream();
+        engine.release();
         super.onDestroy();
     }
 

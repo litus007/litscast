@@ -22,12 +22,22 @@ L'aplicació té dues modalitats, triades amb els botons de dalt:
     càmera principal.
   - Retransmissió a Twitch, YouTube o qualsevol servidor RTMP/RTMPS.
   - Qualitat configurable: 1280×720, bits per segon i fotogrames per segon,
-    desats entre sessions, amb perfils ràpids (Senzill, Alta, Vertical i
-    Estalvi).
+    desats entre sessions, amb perfils ràpids (Senzill i Vertical a 60 fps,
+    Alta 60 a 8000 kb/s i 60 fps, i Estalvi a 24 fps i 1800 kb/s). L’app
+    consulta el maquinari i limita els fps al màxim real de la càmera del
+    darrere; en un mòbil que no arriba a 60 fps, avisa i usa el màxim (per
+    exemple, 30 fps). En mode càmera, un perfil es pot canviar amb el directe
+    en marxa: l’app rearrenca la càmera amb la qualitat nova i es reconnecta
+    tota sola.
   - **Vertical automàtic:** amb l’opció activada, en tombar el mòbil el
     directe de càmera passa sol a 720×1280 (9:16) i torna a 1280×720 en
     posar-lo apaïsat. El directe es reconnecta tot sol; l’usuari no l’ha
-    d’aturar ni tornar a iniciar.
+    d’aturar ni tornar a iniciar. La previsualització té la mateixa proporció
+    que el directe i, en horitzontal, els controls queden al costat.
+  - **Reconnexió automàtica:** si el servidor tanca la connexió o la xarxa
+    cau, l’app ho torna a provar sola cada 1, 2, 3, 4 i 5 segons mentre el
+    directe estigui actiu. Si la clau no és correcta, s’atura i avisa. També
+    es reconnecta sola en canviar de perfil o de posició.
   - **Mode estalvi:** baixa a 24 fps i 1800 kb/s per fer servir menys CPU i
     dades.
   - **Xat del directe:** el botó «Xat» obre un panell amb el xat incrustat. Pots
@@ -42,7 +52,19 @@ L'aplicació té dues modalitats, triades amb els botons de dalt:
   ara» ho torna a provar a l'instant sense tornar a escriure la contrasenya.
 - Interfície fosca amb els colors de l'aplicació d'escriptori: grisos neutres,
   groc per a la selecció i el botó principal, verd per al directe i vermell per
-  a la gravació.
+  a la gravació. El marc de previsualització i les targetes fan servir la
+  mateixa paleta i tipografia que l’app d’escriptori.
+- Proves fetes a un POCO F1 amb Android 15: perfils, canvi de perfil en directe,
+  gir vertical/apaïsat amb reconnexió automàtica i recuperació després de perdre
+  el servidor RTMP. Aquest model exposarà com a màxim 30 fps de càmera amb
+  Camera2 (les seues ranures de 60 fps són privades del fabricant); l’app
+  demana el perfil i el maquinari el limita a 30 fps, i el flux real surt a 30.
+  La prova real de 60 fps queda pendent en un mòbil que expose eixa ranura.
+  Pendent provar la càmera dual i la captura de pantalla en aquest mòbil.
+- «Control del PC» provat contra el motor de Litscast per obs-websocket: el
+  mòbil es connecta, llegeix l’escena, inicia i atura el directe, inicia i atura
+  la gravació i silencia el micròfon; el motor reflecteix cada canvi (estat
+  `live`/`offline`, gravació en marxa, micròfon silenciat).
 - Interfície en català.
 
 ## Compilar
