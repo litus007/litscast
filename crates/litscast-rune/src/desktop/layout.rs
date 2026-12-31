@@ -5,18 +5,20 @@ use std::path::{Path, PathBuf};
 use rune::{Cursor, El, Phase, el, row};
 use serde_json::{Value, json};
 
-use crate::{App, controls, kit, mixer, scenes, sources};
+use crate::chat_panel::Prefs as ChatPrefs;
+use crate::{App, chat_panel, controls, kit, mixer, scenes, sources};
 
-const DEFAULT: [f32; 5] = [210., 250., 0., 200., 200.];
-const MIN: [f32; 5] = [140., 178., 228., 168., 172.];
-const WIDTHS: [&str; 5] = [
+const DEFAULT: [f32; 6] = [210., 250., 0., 200., 200., 260.];
+const MIN: [f32; 6] = [140., 178., 228., 168., 172., 180.];
+const WIDTHS: [&str; 6] = [
     "scenes_width",
     "sources_width",
     "",
     "transitions_width",
     "controls_width",
+    "chat_width",
 ];
-const DOCKS: [&str; 5] = ["scenes", "sources", "mixer", "transitions", "controls"];
+const DOCKS: [&str; 6] = ["scenes", "sources", "mixer", "transitions", "controls", "chat"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PreviewPrefs {
@@ -37,13 +39,14 @@ impl Default for PreviewPrefs {
 
 pub struct Layout {
     pub preview: PreviewPrefs,
-    pub visible: [bool; 5],
+    pub visible: [bool; 6],
     pub locked: bool,
     pub status: bool,
     pub transport: bool,
+    pub chat: ChatPrefs,
     pub(super) quit: super::quit::Attempt,
-    widths: [f32; 5],
-    start: [f32; 5],
+    widths: [f32; 6],
+    start: [f32; 6],
     height: f32,
 }
 
@@ -53,11 +56,12 @@ impl Default for Layout {
             preview: PreviewPrefs::default(),
             widths: DEFAULT,
             height: 0.,
-            visible: [true; 5],
+            visible: [true, true, true, true, true, false],
             locked: false,
             start: DEFAULT,
             status: true,
             transport: true,
+            chat: ChatPrefs::default(),
             quit: super::quit::Attempt::default(),
         }
     }
@@ -112,7 +116,10 @@ impl Layout {
                 if let Some(w) = obj[key].as_f64() {
                     l.widths[i] = w.clamp(0., 8192.) as f32;
                 }
-                l.visible[i] = obj[DOCKS[i]].as_bool().unwrap_or(true);
+                l.visible[i] = obj[DOCKS[i]].as_bool().unwrap_or(i != 5);
+            }
+            if let Some(chat) = obj.get("chat_panel") {
+                l.chat = ChatPrefs::from_value(chat);
             }
             l.height = obj["docks_height"].as_f64().unwrap_or(0.).clamp(0., 8192.) as f32;
             l.status = obj["status_bar"].as_bool().unwrap_or(true);
@@ -142,6 +149,7 @@ impl Layout {
         obj["source_toolbar"] = json!(self.transport);
         obj["docks_locked"] = json!(self.locked);
         obj["docks_height"] = json!(self.height);
+        obj["chat_panel"] = self.chat.to_value();
         obj["snapping"] = json!({"enabled":self.preview.snapping,"distance":self.preview.distance});
         obj["preview_rate"] = json!(if self.preview.limit_fps {
             "30"
@@ -154,12 +162,12 @@ impl Layout {
     pub fn reset_docks(&mut self) {
         self.widths = DEFAULT;
         self.height = 0.;
-        self.visible = [true; 5];
+        self.visible = [true, true, true, true, true, false];
         self.locked = false;
     }
 
-    fn fitted(&self, width: f32, shown: &[usize]) -> [f32; 5] {
-        let mut result = [0.; 5];
+    fn fitted(&self, width: f32, shown: &[usize]) -> [f32; 6] {
+        let mut result = [0.; 6];
         let free = width - (shown.len() - 1) as f32 - shown.iter().map(|&i| MIN[i]).sum::<f32>();
         let slack = |i: usize| (self.widths[i] - MIN[i]).max(0.);
         let fluid = if shown.contains(&2) {
@@ -199,11 +207,12 @@ fn dock(s: &App, index: usize) -> El {
         1 => sources::dock(s),
         2 => mixer::dock(s),
         3 => controls::transitions(s),
-        _ => controls::dock(s),
+        4 => controls::dock(s),
+        _ => chat_panel::dock(s),
     }
 }
 
-fn divider(a: usize, b: usize, x: f32, widths: [f32; 5]) -> El {
+fn divider(a: usize, b: usize, x: f32, widths: [f32; 6]) -> El {
     el().key(format!("split-{a}-{b}"))
         .cursor(Cursor::ResizeColumn)
         .absolute(x - 3., 0.)
@@ -268,7 +277,7 @@ pub fn stage_height(s: &App, height: f32) -> f32 {
 
 /// The docks that are shown, of which there is at least one.
 pub fn docks(s: &App, width: f32, height: f32) -> El {
-    let shown: Vec<_> = (0..5).filter(|&i| s.layout.visible[i]).collect();
+    let shown: Vec<_> = (0..DOCKS.len()).filter(|&i| s.layout.visible[i]).collect();
     let sizes = s.layout.fitted(width, &shown);
     let h = s.layout.rows(height);
     let mut strip = row().key("docks").gap(1.).h(h).w_full().fill(kit::line());

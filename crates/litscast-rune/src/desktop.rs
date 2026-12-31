@@ -14,9 +14,9 @@ pub use quit::Quit;
 use rune::{Color, Cx, El, Transition, col, row};
 
 use crate::{
-    App, alerts, canvas, controls, cues, daemon::Link, diagnostics, history, hotkeys, kit, library,
-    mixer, palette, projectors, properties, remote, remote_camera, scenes, settings, shows, sources,
-    wizard,
+    App, alerts, canvas, chat_panel, controls, cues, daemon::Link, diagnostics, history, hotkeys, kit,
+    library, mixer, palette, projectors, properties, remote, remote_camera, scenes, settings,
+    shows, sources, wizard,
 };
 
 pub(crate) const QUIT_STALL_SECONDS: f64 = quit::STALL_SECONDS;
@@ -48,6 +48,11 @@ pub fn open_panel(s: &mut App, panel: &str) {
         "wizard" => wizard::open(s),
         "studio" => s.set_studio(true),
         "record" => controls::record(s),
+        "chat" => s.layout.visible[5] = true,
+        "chat-settings" => {
+            s.layout.visible[5] = true;
+            chat_panel::open_settings(s);
+        }
         _ => {
             if let Some(id) = panel.strip_prefix("properties:") {
                 properties::open(s, id);
@@ -100,6 +105,7 @@ fn dialog(s: &App) -> Option<El> {
         "cues" => cues::dialog(s),
         "shows" => shows::dialog(s),
         "diagnostics" => diagnostics::dialog(s),
+        "chat" => chat_panel::dialog(s),
         _ => None,
     }
 }

@@ -4,8 +4,8 @@ use rune::{El, Key, KeyEvent, MenuItem, Tx, col, row};
 
 use crate::palette::Item;
 use crate::{
-    App, canvas, cues, diagnostics, history, hotkeys, kit, library, mixer, palette, projectors,
-    properties, remote, remote_camera, scenes, settings, shows, sources, wizard,
+    App, canvas, chat_panel, cues, diagnostics, history, hotkeys, kit, library, mixer, palette,
+    projectors, properties, remote, remote_camera, scenes, settings, shows, sources, wizard,
 };
 
 pub(super) struct Entry {
@@ -312,6 +312,18 @@ const MENUS: &[Menu] = &[
                 ["Mostra el panell de controls", "Oculta el panell de controls"],
                 SHOWN,
             ),
+            switch(
+                "Xat",
+                |s| s.layout.visible[5] ^= true,
+                |s| s.layout.visible[5],
+                ["Mostra el panell de xat", "Oculta el panell de xat"],
+                SHOWN,
+            ),
+            entry("Personalitza el xat…", |s| {
+                s.layout.visible[5] = true;
+                chat_panel::open_settings(s);
+            })
+            .also(&["chat", "twitch", "panell", "dock"]),
         ],
     ),
     (

@@ -4,6 +4,7 @@
 mod alerts;
 mod app;
 mod canvas;
+mod chat_panel;
 #[cfg(test)]
 mod checks;
 mod client;

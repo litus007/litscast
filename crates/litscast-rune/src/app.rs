@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use rune::{Tx, Waker};
 
 use crate::{
-    alerts, canvas, client, clock, controls, cover, cues, daemon::Link, desktop, diagnostics,
+    alerts, canvas, chat_panel, client, clock, controls, cover, cues, daemon::Link, desktop,
+    diagnostics,
     engine, history, hotkeys, library, mixer, palette, preview, projectors, properties, remote,
     remote_camera, scenes, session::Session, settings, shows, sources, wizard,
 };
@@ -99,6 +100,7 @@ pub struct App {
     pub hotkeys: hotkeys::State,
     pub projectors: projectors::State,
     pub diagnostics: diagnostics::State,
+    pub chat_panel: chat_panel::State,
     pub wizard: wizard::State,
     pub dialog: String,
     pub arg: String,
@@ -303,6 +305,7 @@ fn pump(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         changed |= crate::update_host::poll(s, tx);
     }
     mixer::poll(s, tx);
+    changed |= chat_panel::poll(s, now, tx);
     changed |= cover::poll(s);
     changed |= canvas::poll(s);
     changed |= cues::poll(s, now, tx);
