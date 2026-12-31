@@ -1,6 +1,7 @@
 //! Diagnostics uses the window's engine. Only the Report page can request
 //! a bundle, and only its Save ZIP action asks the engine to write one.
 
+mod catalan;
 mod checks;
 mod errors;
 mod recovery;

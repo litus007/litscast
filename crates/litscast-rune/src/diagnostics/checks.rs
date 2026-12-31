@@ -6,10 +6,9 @@ use std::fmt::Write;
 
 use litscast_diagnostics::redact::Redactor;
 use litscast_protocol::api::{Check, CheckStatus, Doctor, DoctorParams, Method};
-use litscast_protocol::counted;
 use rune::{El, Tx, col, row};
 
-use super::{App, call, clean, detail, kit, model, pair, problem, section, source_name};
+use super::{App, call, catalan, clean, detail, kit, model, pair, problem, section, source_name};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -134,7 +133,7 @@ fn title(s: &App, name: &str) -> String {
     if let Some(id) = name.strip_prefix("live media source: ") {
         return format!("Font multimèdia en directe «{}»", clean(&source_name(s, id)));
     }
-    let cleaned = clean(name);
+    let cleaned = catalan::name(&clean(name));
     let mut chars = cleaned.chars();
     chars
         .next()
@@ -144,29 +143,35 @@ fn title(s: &App, name: &str) -> String {
         .collect()
 }
 
-fn summary(check: &Check) -> &str {
+fn summary(check: &Check) -> String {
     let ok = check.status == CheckStatus::Ok;
     match check.name.as_str() {
-        "setup" if ok => "La configuració és vàlida.",
-        "publicació de metadades de la gravació" if !ok => {
-            "El motor està reintentant l’escriptura de metadades d’una presa."
+        "setup" if ok => "La configuració és vàlida.".into(),
+        "recording metadata publication" if !ok => {
+            "El motor està reintentant l’escriptura de metadades d’una presa.".into()
         }
-        "recuperació de vídeo de la gravació" if !ok => {
-            "Una presa ha perdut vídeo. Vegeu Recuperació per als fitxers afectats."
+        "recording video recovery" if !ok => {
+            "Una presa ha perdut vídeo. Vegeu Recuperació per als fitxers afectats.".into()
         }
-        "autoprova del codificador de gravació" if check.status == CheckStatus::Warning => {
-            "Codificador en ús. Actualitza quan s’aturi la gravació."
+        "recording encoder self-test" if check.status == CheckStatus::Warning => {
+            "Codificador en ús. Actualitza quan s’aturi la gravació.".into()
         }
-        "autoprova del codificador de gravació" if check.status == CheckStatus::Problem => {
-            "El codificador de gravació no s’ha pogut iniciar."
+        "recording encoder self-test" if check.status == CheckStatus::Problem => {
+            "El codificador de gravació no s’ha pogut iniciar.".into()
         }
-        name if name.starts_with("permission: ") && ok => "Permès.",
-        name if name.starts_with("source: ") && check.detail == "synthetic" => "Integrat.",
-        name if name.starts_with("recordings: ") => "Aquesta carpeta conté gravacions interrompudes.",
-        _ => check
-            .detail
-            .split_once(['\n', ';'])
-            .map_or(check.detail.as_str(), |(first, _)| first.trim()),
+        name if name.starts_with("permission: ") && ok => "Permès.".into(),
+        name if name.starts_with("source: ") && check.detail == "synthetic" => {
+            "Integrat.".into()
+        }
+        name if name.starts_with("recordings: ") => {
+            "Aquesta carpeta conté gravacions interrompudes.".into()
+        }
+        _ => {
+            let detail = catalan::text(&check.detail);
+            detail
+                .split_once(['\n', ';'])
+                .map_or(detail.clone(), |(first, _)| first.trim().to_string())
+        }
     }
 }
 
@@ -174,15 +179,16 @@ fn check_row(s: &App, index: usize, check: &Check) -> El {
     let name = title(s, &check.name);
     let (status, color) = severity(check.status);
     let summary = summary(check);
+    let full_detail = catalan::text(&check.detail);
     let mut text = col()
         .grow(1.0)
         .shrink()
         .gap(3.0)
         .child(kit::label(&name).wrap_anywhere())
-        .child(kit::muted(summary).wrap_anywhere());
+        .child(kit::muted(summary.as_str()).wrap_anywhere());
     if let Some(fix) = &check.fix {
         text = text.child(
-            kit::label(format!("Solució: {fix}"))
+            kit::label(format!("Solució: {}", catalan::text(fix)))
                 .wrap_anywhere()
                 .selectable(true),
         );
@@ -192,7 +198,7 @@ fn check_row(s: &App, index: usize, check: &Check) -> El {
         .gap(8.0)
         .child(kit::mono(status).w(76.0).color(color))
         .child(text);
-    if !check.detail.is_empty() && summary != check.detail {
+    if !check.detail.is_empty() && summary != full_detail {
         let open = s.diagnostics.checks.expanded.contains(&index);
         let label = if open { "Amaga els detalls" } else { "Detalls" };
         line = line.child(
@@ -209,7 +215,7 @@ fn check_row(s: &App, index: usize, check: &Check) -> El {
             return col()
                 .gap(8.0)
                 .child(line)
-                .child(detail(&check.detail).color(kit::dim()));
+                .child(detail(&full_detail).color(kit::dim()));
         }
     }
     line
@@ -232,7 +238,7 @@ fn readouts(s: &App) -> El {
     }
     if let Some(engine) = &status.engine {
         values.push(format!(
-            "{:.1} fps · {} missed",
+            "{:.1} fps · {} perduts",
             engine.fps, engine.missed_frames
         ));
     }
@@ -256,9 +262,9 @@ fn readouts(s: &App) -> El {
         for file in &live.files {
             let mut stats = format!(
                 "{} · {} perduts · {}",
-                counted(file.frames, "frame"),
+                catalan::count(file.frames as usize, "fotograma", "fotogrames"),
                 file.dropped_frames,
-                counted(file.audio_dropouts, "tall d’àudio")
+                catalan::count(file.audio_dropouts as usize, "tall d’àudio", "talls d’àudio")
             );
             if let Some(encoder) = &file.encoder {
                 stats.push_str(&format!(" · {}", encoder.backend));
@@ -287,12 +293,15 @@ fn counts(doctor: &Doctor) -> String {
     let total = doctor.checks.len();
     match (total, problems, warnings) {
         (0, _, _) => "No s’ha retornat cap comprovació".into(),
-        (_, 0, 0) => format!("{} correctes", counted(total, "check")),
+        (_, 0, 0) => format!(
+            "{}",
+            catalan::count(total, "comprovació correcta", "comprovacions correctes")
+        ),
         _ => format!(
             "{} · {} · {}",
-            counted(problems, "problem"),
-            counted(warnings, "warning"),
-            counted(total, "check")
+            catalan::count(problems, "problema", "problemes"),
+            catalan::count(warnings, "avís", "avisos"),
+            catalan::count(total, "comprovació", "comprovacions")
         ),
     }
 }
@@ -306,20 +315,20 @@ fn copy_checks(s: &mut App, tx: &mut Tx) {
     let mut text = machine(doctor);
     for check in &doctor.checks {
         let name = if check.name.starts_with("source: ") {
-            "Font"
+            "Font".to_string()
         } else if check.name.starts_with("live media source: ") {
-            "Font multimèdia en directe"
+            "Font multimèdia en directe".to_string()
         } else {
-            &check.name
+            catalan::name(&check.name)
         };
         let _ = write!(
             text,
             "\n{}  {name}: {}",
             severity(check.status).0,
-            check.detail
+            catalan::text(&check.detail)
         );
         if let Some(fix) = &check.fix {
-            let _ = write!(text, "\n    Fix: {fix}");
+            let _ = write!(text, "\n    Solució: {}", catalan::text(fix));
         }
     }
     let _ = write!(text, "\n{}", counts(doctor));

@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use litscast_protocol::api::Status;
-use litscast_protocol::counted;
 use litscast_protocol::manifest::{
     AudioStop, InterruptedRecording, VideoIncident, VideoRecovery, VideoRecoveryScope,
     VideoRecoveryState,
@@ -13,7 +12,7 @@ use litscast_protocol::manifest::{
 use rune::{El, col};
 use serde_json::Value;
 
-use super::{App, RECOVERY, clean, kit, location, pair, problem, section, source_name};
+use super::{App, RECOVERY, catalan, clean, kit, location, pair, problem, section, source_name};
 
 #[derive(Default)]
 pub(super) struct Notices {
@@ -110,9 +109,9 @@ fn incident_label(s: &App, incident: &VideoIncident) -> String {
         VideoRecoveryScope::Unknown => name,
     };
     let state = match incident.state {
-        VideoRecoveryState::Interrupted => "interrupted",
-        VideoRecoveryState::Recovering => "recovering",
-        VideoRecoveryState::Resumed => "resumed",
+        VideoRecoveryState::Interrupted => "interrompuda",
+        VideoRecoveryState::Recovering => "recuperant",
+        VideoRecoveryState::Resumed => "repesa",
         VideoRecoveryState::EndedEarly => "ha acabat abans d’hora",
         VideoRecoveryState::Stopped => "s’ha aturat durant la recuperació",
         VideoRecoveryState::Unknown => "estat desconegut",
@@ -120,7 +119,7 @@ fn incident_label(s: &App, incident: &VideoIncident) -> String {
     let mut label = format!("{owner}: {state}");
     if incident.fps > 0 {
         let at = incident.first_lost_slot as f64 / f64::from(incident.fps);
-        label.push_str(&format!(" · gap at {at:.2} s"));
+        label.push_str(&format!(" · forat a {at:.2} s"));
     }
     label
 }
@@ -155,7 +154,7 @@ fn audio_stops(s: &App, stops: &[AudioStop]) -> impl Iterator<Item = El> {
         let name = source_name(s, &stop.source);
         let resumed = stop
             .resumed_seconds
-            .map_or(String::new(), |at| format!(", resumed at {at:.2} s"));
+            .map_or(String::new(), |at| format!(", reprès a {at:.2} s"));
         kit::muted(format!(
             "{name} s’ha aturat a {:.2} s{resumed}: {}",
             stop.time_seconds,
@@ -181,7 +180,7 @@ fn take(s: &App, index: usize, take: &InterruptedRecording) -> El {
     let mut body = section(format!("{title} · {when}"))
         .child(kit::muted(format!(
             "Mitjans verificats en {kept} de {}",
-            counted(recording.files.len(), "file")
+            catalan::count(recording.files.len(), "fitxer", "fitxers")
         )))
         .child(location(
             format!("diagnostics/manifest/{index}"),
@@ -196,7 +195,10 @@ fn take(s: &App, index: usize, take: &InterruptedRecording) -> El {
             _ => "Durada desconeguda".into(),
         };
         if let Some(frames) = file.frames {
-            saved.push_str(&format!(" · {}", counted(frames, "frame")));
+            saved.push_str(&format!(
+                " · {}",
+                catalan::count(frames as usize, "fotograma", "fotogrames")
+            ));
         }
         let mut output = col()
             .w_full()
@@ -311,9 +313,13 @@ pub(super) fn view(s: &App) -> (El, El) {
                     format!(
                         "{:.2} s · {} · {} perduts · {}",
                         file.duration_seconds,
-                        counted(file.frames, "frame"),
+                        catalan::count(file.frames as usize, "fotograma", "fotogrames"),
                         file.dropped_frames,
-                        counted(file.audio_dropouts, "tall d’àudio")
+                        catalan::count(
+                            file.audio_dropouts as usize,
+                            "tall d’àudio",
+                            "talls d’àudio"
+                        )
                     ),
                 ))
                 .children(audio_stops(s, &file.audio_stops));

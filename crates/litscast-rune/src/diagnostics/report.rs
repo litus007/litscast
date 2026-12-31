@@ -7,7 +7,7 @@ use litscast_protocol::api::Method;
 use litscast_protocol::diagnostics::{BugReport, BugReportParams, ReportFile, ReportFileParams};
 use rune::{El, col, row};
 
-use super::{App, REPORT, call, detail, engine, kit, location, problem, section};
+use super::{App, REPORT, call, catalan, detail, engine, kit, location, problem, section};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -304,7 +304,7 @@ fn read_file(s: &mut App, file: &str, offset: usize, previous: Vec<usize>) {
         offset,
         limit: Some(8192),
     };
-    state.busy = Some("Reading preview…");
+    state.busy = Some("Llegint la previsualització…");
     state.error = None;
     call(
         s,
@@ -402,7 +402,7 @@ fn index(report: &BugReport, state: &State) -> El {
     let readable = state.busy.is_none() && engine_preview(report).is_some();
     let title = format!(
         "{} · {} sense comprimir",
-        litscast_protocol::counted(report.files.len(), "file"),
+        catalan::count(report.files.len(), "fitxer", "fitxers"),
         size(bytes)
     );
     section(title).child(col().w_full().gap(1.0).fill(kit::line()).children(
