@@ -141,6 +141,19 @@ carry the destination's `id`. Settings › Stream lists the destinations
 (on/off, state, service, server, key, own bitrate and size), and the
 status bar's LIVE details show each one's state.
 
+## Vertical simultaneous stream
+
+In the app, **Settings › Stream** has a **Retransmet també en vertical
+(9:16)** button on the main canvas. It creates the `[vertical]` canvas that
+follows the main scenes, copies the main destination's service and encoding
+settings, and selects it so you can add its own stream key. Vertical keeps
+its own encoder, key and bitrate; both canvases can be live at the same time.
+
+**Settings › Stream** also has quick profiles (simple, 1080p60, two-camera
+interview, vertical TikTok and low-power mode), a live health summary with
+CPU, bitrate, dropped frames and reconnects, a reconnect button, and an
+upload/key test before going live.
+
 ## The vertical canvas's stream
 
 A setup's vertical canvas (`[vertical]`) streams its own program to its

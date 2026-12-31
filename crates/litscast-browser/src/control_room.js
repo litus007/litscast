@@ -83,6 +83,67 @@ html.litscast-masked #litscast-bar .lc-btn {
   cursor: pointer;
 }
 html.litscast-masked #litscast-bar .lc-btn:hover { background: #2a2a2a; }
+#litscast-qr {
+  position: fixed;
+  inset: 0;
+  z-index: 100000;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, .68);
+  font-family: "Hubot Sans", "Mona Sans", "Segoe UI", system-ui, sans-serif;
+}
+#litscast-qr.open { display: flex; }
+#litscast-qr .lc-qr-card {
+  width: min(360px, calc(100vw - 40px));
+  box-sizing: border-box;
+  padding: 18px;
+  border: 1px solid #2a2a2a;
+  border-radius: 10px;
+  background: #141414;
+  color: #f5f5f5;
+  text-align: center;
+}
+#litscast-qr .lc-qr-title { font-size: 14px; font-weight: 600; margin-bottom: 12px; }
+#litscast-qr img {
+  width: 240px;
+  height: 240px;
+  max-width: 100%;
+  background: #ffffff;
+  border-radius: 6px;
+  padding: 8px;
+  box-sizing: border-box;
+}
+#litscast-qr .lc-qr-url {
+  margin: 10px 0;
+  padding: 7px 8px;
+  border: 1px solid #2a2a2a;
+  border-radius: 5px;
+  background: #0b0b0b;
+  color: #f2c14e;
+  font-family: "Martian Mono", Consolas, monospace;
+  font-size: 10.5px;
+  word-break: break-all;
+  user-select: all;
+}
+#litscast-qr .lc-qr-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  margin-top: 12px;
+}
+#litscast-qr .lc-qr-actions button {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid #2a2a2a;
+  border-radius: 5px;
+  background: #1e1e1e;
+  color: #f5f5f5;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+#litscast-qr .lc-qr-actions button:hover { background: #2a2a2a; }
 
 html.litscast-masked #roomnotes2,
 html.litscast-masked #help_directors_room,
@@ -1155,13 +1216,57 @@ html.litscast-masked .popup-message {
     const code = document.createElement("code");
     code.textContent = room || "—";
     roomLabel.appendChild(code);
+    const guestUrl = () => {
+      const block = document.querySelector("#director_block_1");
+      const link = (block?.textContent || block?.value || "").trim();
+      if (/^https?:\/\//.test(link)) return link;
+      const params = new URLSearchParams(location.search);
+      const dir = params.get("director") || room;
+      const pw = params.get("password") || "";
+      return `https://vdo.ninja/?room=${encodeURIComponent(dir)}&password=${encodeURIComponent(pw)}`;
+    };
+    const copyText = async (text) => {
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch (_) {}
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (_) {}
+      area.remove();
+      return ok;
+    };
+    const copyInvite = document.createElement("button");
+    copyInvite.className = "lc-btn";
+    copyInvite.type = "button";
+    copyInvite.textContent = "Copia l’enllaç";
+    copyInvite.title = "Copia l’enllaç per convidar un convidat";
+    copyInvite.addEventListener("click", async () => {
+      const ok = await copyText(guestUrl());
+      const old = copyInvite.textContent;
+      copyInvite.textContent = ok ? "Copiat!" : "No s’ha pogut copiar";
+      setTimeout(() => { copyInvite.textContent = old; }, 1600);
+    });
+    const qr = document.createElement("button");
+    qr.className = "lc-btn";
+    qr.type = "button";
+    qr.textContent = "QR";
+    qr.title = "Mostra el codi QR per convidar un convidat";
+    qr.addEventListener("click", () => showQr(guestUrl(), copyText));
     const reload = document.createElement("button");
     reload.className = "lc-btn";
     reload.type = "button";
     reload.textContent = "Recarrega";
     reload.title = "Recarrega la sala de control";
     reload.addEventListener("click", () => location.reload());
-    bar.append(mark, brand, sep, title, spacer, roomLabel, reload);
+    bar.append(mark, brand, sep, title, spacer, roomLabel, copyInvite, qr, reload);
     header.appendChild(bar);
     document.documentElement.classList.add("litscast-masked");
     const wanted = room ? `Litscast · Sala de control · ${room}` : "Litscast · Sala de control";
@@ -1173,6 +1278,50 @@ html.litscast-masked .popup-message {
       window.__litscastMaskTitle = setInterval(setTitle, 500);
     }
     return true;
+  }
+
+  function showQr(url, copyText) {
+    let modal = document.getElementById("litscast-qr");
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = "litscast-qr";
+      const card = document.createElement("div");
+      card.className = "lc-qr-card";
+      const title = document.createElement("div");
+      title.className = "lc-qr-title";
+      title.textContent = "Convidat · escaneja el codi QR";
+      const img = document.createElement("img");
+      img.alt = "Codi QR per entrar a la sala";
+      const text = document.createElement("div");
+      text.className = "lc-qr-url";
+      const actions = document.createElement("div");
+      actions.className = "lc-qr-actions";
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.textContent = "Copia l’enllaç";
+      const close = document.createElement("button");
+      close.type = "button";
+      close.textContent = "Tanca";
+      close.addEventListener("click", () => modal.classList.remove("open"));
+      actions.append(copy, close);
+      card.append(title, img, text, actions);
+      modal.appendChild(card);
+      modal.addEventListener("click", (event) => {
+        if (event.target === modal) modal.classList.remove("open");
+      });
+      document.body.appendChild(modal);
+    }
+    const img = modal.querySelector("img");
+    const text = modal.querySelector(".lc-qr-url");
+    const copy = modal.querySelector(".lc-qr-actions button");
+    text.textContent = url;
+    img.src = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&data=${encodeURIComponent(url)}`;
+    copy.onclick = async () => {
+      const ok = await copyText(url);
+      copy.textContent = ok ? "Copiat!" : "No s’ha pogut copiar";
+      setTimeout(() => { copy.textContent = "Copia l’enllaç"; }, 1600);
+    };
+    modal.classList.add("open");
   }
 
   function install() {

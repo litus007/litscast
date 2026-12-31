@@ -307,6 +307,24 @@ const ENTRIES: &[Entry] = &[
     ),
     on(
         Page::Stream,
+        "stream/profiles",
+        "Perfils d’emissió",
+        &["perfil", "simple", "entrevista", "vertical", "tiktok", "estalvi", "1080p60"],
+    ),
+    on(
+        Page::Stream,
+        "stream/vertical",
+        "Retransmet també en vertical (9:16)",
+        &["vertical", "simultani", "shorts", "reels", "tiktok", "doble"],
+    ),
+    on(
+        Page::Stream,
+        "stream/health",
+        "Salut del directe",
+        &["cpu", "bitrate", "fotogrames perduts", "reconnexions", "prova de pujada"],
+    ),
+    on(
+        Page::Stream,
         "stream/remove",
         "Elimina la configuració de retransmissió",
         &["desactiva", "delete", "disable", "reset"],

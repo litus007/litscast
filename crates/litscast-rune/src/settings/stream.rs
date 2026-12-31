@@ -2,13 +2,14 @@
 //! engine's credential store, addressed by the same account as the encoder.
 use std::collections::BTreeMap;
 
-use litscast_protocol::api::{Method, StreamKeyParams, StreamKeyTarget};
+use litscast_protocol::api::{Method, StreamKeyParams, StreamKeyTarget, StreamStartParams};
+use litscast_protocol::optimize::{SpeedTest, SpeedTestParams};
 use litscast_protocol::stream::{
     AUDIO_BITRATES, Destination, MAIN_DESTINATION, MAX_DESTINATIONS, RateControl,
     StreamDestination, StreamService, StreamSettings, StreamState, StreamStatus,
     canvas_key_account, key_account,
 };
-use litscast_protocol::{CanvasId, Setup};
+use litscast_protocol::{CanvasId, Setup, VerticalCanvas};
 use serde_json::json;
 
 use super::rows::{Field, bands, choice, choices, number, setting, size, toggle, units};
@@ -33,6 +34,9 @@ pub(super) struct Editor {
     removing: bool,
     // Not-yet-applied accounts have no stream status. Remember just the flag.
     saved: BTreeMap<String, bool>,
+    speed: Option<SpeedTest>,
+    speed_for: String,
+    speed_busy: bool,
 }
 
 impl Editor {
@@ -61,11 +65,18 @@ impl Editor {
     fn select(&mut self, id: &str) {
         self.destination = id.to_string();
         self.clear_input();
+        self.reset_speed();
     }
 
     fn clear_input(&mut self) {
         self.key = String::new();
         self.removing = false;
+    }
+
+    fn reset_speed(&mut self) {
+        self.speed = None;
+        self.speed_for.clear();
+        self.speed_busy = false;
     }
 
     fn saved(&self, dest: &Destination, status: Option<&StreamStatus>) -> bool {
@@ -322,6 +333,315 @@ fn dashboard(service: StreamService) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// Posa un llenç vertical 9:16 que segueix les escenes principals i copia
+/// la configuració del destí principal perquè només calgui posar-ne la clau.
+fn enable_vertical(d: &mut Draft) {
+    let Some(main) = d.setup.stream.clone() else {
+        return;
+    };
+    if d.setup.vertical.is_none() {
+        d.setup.vertical = Some(VerticalCanvas::default());
+    }
+    if let Some(vertical) = d.setup.vertical.as_mut()
+        && vertical.stream.is_none()
+    {
+        let mut stream = main;
+        stream.destinations.clear();
+        vertical.stream = Some(stream);
+    }
+    d.broadcast.select_canvas(CanvasId::Vertical);
+}
+
+/// Perfils ràpids: ajusten el llenç i la retransmissió sense tocar les escenes.
+fn profile(d: &mut Draft, kind: &str) {
+    match kind {
+        "simple" => {
+            d.setup.canvas.width = 1280;
+            d.setup.canvas.height = 720;
+            d.setup.canvas.fps = 30;
+            d.preview.limit_fps = false;
+            if let Some(stream) = d.setup.stream.as_mut() {
+                stream.video_bitrate_kbps = 4500;
+                stream.audio_bitrate_kbps = 128;
+            }
+        }
+        "hd" => {
+            d.setup.canvas.width = 1920;
+            d.setup.canvas.height = 1080;
+            d.setup.canvas.fps = 60;
+            d.preview.limit_fps = false;
+            if let Some(stream) = d.setup.stream.as_mut() {
+                stream.video_bitrate_kbps = 8000;
+                stream.audio_bitrate_kbps = 160;
+            }
+        }
+        "interview" => {
+            d.setup.canvas.width = 1920;
+            d.setup.canvas.height = 1080;
+            d.setup.canvas.fps = 30;
+            d.preview.limit_fps = false;
+            if let Some(stream) = d.setup.stream.as_mut() {
+                stream.video_bitrate_kbps = 6000;
+                stream.audio_bitrate_kbps = 160;
+            }
+        }
+        "vertical" => {
+            let main = d.setup.stream.clone();
+            let vertical = d
+                .setup
+                .vertical
+                .get_or_insert_with(VerticalCanvas::default);
+            vertical.width = 1080;
+            vertical.height = 1920;
+            vertical.fps = Some(30);
+            if vertical.stream.is_none()
+                && let Some(mut stream) = main
+            {
+                stream.destinations.clear();
+                vertical.stream = Some(stream);
+            }
+            d.preview.limit_fps = false;
+            d.broadcast.select_canvas(CanvasId::Vertical);
+        }
+        "low" => {
+            d.setup.canvas.fps = d.setup.canvas.fps.min(24);
+            if let Some(vertical) = d.setup.vertical.as_mut()
+                && let Some(fps) = vertical.fps
+            {
+                vertical.fps = Some(fps.min(24));
+            }
+            d.preview.limit_fps = true;
+            for canvas in d.setup.canvas_ids() {
+                if let Some(stream) = slot(&mut d.setup, canvas).and_then(|s| s.as_mut()) {
+                    stream.video_bitrate_kbps = stream.video_bitrate_kbps.min(3500);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn reconnect(s: &mut App, canvas: CanvasId) {
+    if s.session.busy_stream || s.session.busy_canvas_stream {
+        return;
+    }
+    let params = (!canvas.is_main()).then_some(StreamStartParams {
+        canvas,
+        ..Default::default()
+    });
+    s.settings.error.clear();
+    s.call(Method::StreamStop(params), move |s, result| {
+        if let Err(error) = result {
+            s.settings.error = format!("No s’ha pogut aturar la retransmissió: {}", error.message);
+            return;
+        }
+        let params = (!canvas.is_main()).then_some(StreamStartParams {
+            canvas,
+            ..Default::default()
+        });
+        s.call(Method::StreamStart(params), move |s, result| {
+            match result {
+                Ok(_) => {
+                    s.toast("Retransmissió reiniciada");
+                    s.refresh_status();
+                }
+                Err(error) => {
+                    s.settings.error =
+                        format!("No s’ha pogut reiniciar la retransmissió: {}", error.message);
+                }
+            }
+        });
+    });
+}
+
+fn test_upload(
+    s: &mut App,
+    canvas: CanvasId,
+    destination: String,
+    settings: StreamSettings,
+) {
+    if settings.service == StreamService::Custom {
+        let dest = destination.clone();
+        let copy = settings.clone();
+        s.confirm(
+            "Vols provar aquest servidor personalitzat?",
+            "Litscast enviarà uns segons de vídeo de farciment. Si el servidor reenvia a un servei en directe, els espectadors el podran veure.",
+            move |s| test_upload_confirmed(s, canvas, dest, copy, true),
+        );
+        return;
+    }
+    test_upload_confirmed(s, canvas, destination, settings, false);
+}
+
+fn test_upload_confirmed(
+    s: &mut App,
+    canvas: CanvasId,
+    destination: String,
+    settings: StreamSettings,
+    allow_live: bool,
+) {
+    if s.settings.applying {
+        return;
+    }
+    let Some(d) = s.settings.draft.as_mut() else {
+        return;
+    };
+    if d.broadcast.speed_busy {
+        return;
+    }
+    d.broadcast.speed_busy = true;
+    d.broadcast.speed = None;
+    d.broadcast.speed_for.clone_from(&destination);
+    s.settings.error.clear();
+    let params = SpeedTestParams {
+        destination: (destination != MAIN_DESTINATION).then_some(destination.clone()),
+        canvas,
+        service: Some(settings.service),
+        server: settings.server.clone(),
+        seconds: None,
+        allow_live,
+    };
+    s.call(Method::SpeedTest(Box::new(params)), move |s, result| {
+        let Some(d) = s.settings.draft.as_mut() else {
+            return;
+        };
+        d.broadcast.speed_busy = false;
+        match result.and_then(|value| {
+            serde_json::from_value::<SpeedTest>(value).map_err(|error| {
+                crate::daemon::CallError {
+                    message: format!("Resposta inesperada del motor: {error}"),
+                    code: None,
+                }
+            })
+        }) {
+            Ok(speed) => d.broadcast.speed = Some(speed),
+            Err(error) => s.settings.error = format!("No s’ha pogut provar la pujada: {}", error.message),
+        }
+    });
+}
+
+fn profiles_group() -> Group {
+    let row = row()
+        .gap(6.0)
+        .child(kit::quiet("settings/profile/simple", "Directe senzill", |s| {
+            change(s, |d| profile(d, "simple"))
+        }))
+        .child(kit::quiet("settings/profile/hd", "1080p60", |s| {
+            change(s, |d| profile(d, "hd"))
+        }))
+        .child(kit::quiet("settings/profile/interview", "Entrevista 2 càmeres", |s| {
+            change(s, |d| profile(d, "interview"))
+        }))
+        .child(kit::quiet("settings/profile/vertical", "Vertical TikTok", |s| {
+            change(s, |d| profile(d, "vertical"))
+        }))
+        .child(kit::quiet("settings/profile/low", "Mode estalvi", |s| {
+            change(s, |d| profile(d, "low"))
+        }));
+    Group::new("Perfils", [at("stream/profiles", band().child(row))])
+        .hint("Ajusten el llenç i la retransmissió sense tocar les escenes. Es desen en aplicar la configuració.")
+        .hint("Entrevista 2 càmeres prepara 1080p i 6000 kb/s; després pots crear les escenes amb Control de càmeres externes. El mode estalvi baixa a 24 fps, 30 fps de previsualització i 3500 kb/s.")
+}
+
+fn health_group(s: &App, d: &Draft) -> Option<Group> {
+    let canvas = d.broadcast.canvas;
+    let statuses = statuses(s, canvas);
+    let live = statuses.iter().any(StreamStatus::is_active);
+    let mut rows = Vec::new();
+    if let Some(cpu) = s.session.status.as_ref().and_then(|x| x.cpu_percent) {
+        rows.push(at(
+            "stream/health",
+            setting("CPU del motor", kit::label(format!("CPU {cpu:.0}%"))),
+        ));
+    }
+    for status in statuses.iter().filter(|x| x.is_active()) {
+        let mut parts = vec![format!("{:.0}/{:.0} kb/s", status.video_kbps, status.target_video_kbps)];
+        if status.dropped_frames > 0 {
+            parts.push(format!("{} fotogrames perduts", status.dropped_frames));
+        }
+        if status.reconnects > 0 {
+            parts.push(format!("{} reconnexions", status.reconnects));
+        }
+        if status.congestion > 0.05 {
+            parts.push(format!("{:.0}% congestió", 100.0 * status.congestion));
+        }
+        let mut line = kit::label(parts.join(" · "));
+        if let Some(warning) = &status.bitrate_warning {
+            line = kit::label(warning).color(kit::danger_color());
+        } else if let Some(error) = &status.last_error {
+            line = kit::label(error).color(kit::danger_color());
+        }
+        rows.push(at("stream/health", band().child(line.grow(1.0).shrink().wrap_anywhere())));
+    }
+    let selected = d
+        .setup
+        .stream_of(canvas)
+        .and_then(|stream| {
+            let id = if d.broadcast.destination.is_empty() {
+                MAIN_DESTINATION
+            } else {
+                d.broadcast.destination.as_str()
+            };
+            stream
+                .resolve_canvas(canvas)
+                .into_iter()
+                .find(|x| x.id == id)
+                .map(|x| (x.id, x.settings.clone()))
+        });
+    if let Some((id, settings)) = selected {
+        let mut actions = row().gap(6.0);
+        actions = actions.child(kit::quiet(
+            "settings/stream/speedtest",
+            if d.broadcast.speed_busy {
+                "Provant la pujada…"
+            } else {
+                "Prova la pujada i la clau"
+            },
+            move |s| test_upload(s, canvas, id.clone(), settings.clone()),
+        ));
+        if live {
+            actions = actions.child(kit::quiet(
+                "settings/stream/reconnect",
+                "Reconnecta el directe",
+                move |s| reconnect(s, canvas),
+            ));
+        }
+        rows.push(at("stream/health", band().justify_end().child(actions)));
+    }
+    if let Some(speed) = &d.broadcast.speed {
+        let text = if speed.measured {
+            let up = speed.upload_kbps.unwrap_or(speed.recommended_kbps);
+            format!(
+                "Pujada {:.1} Mb/s · recomana {} kb/s{}",
+                f64::from(up) / 1000.0,
+                speed.recommended_kbps,
+                if speed.capped { " (mesura limitada)" } else { "" }
+            )
+        } else {
+            format!(
+                "No s’ha pogut mesurar la pujada: {}",
+                speed.reason.as_deref().unwrap_or("sense resposta del servidor")
+            )
+        };
+        rows.push(at(
+            "stream/health",
+            band().child(
+                kit::muted(text)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .wrap_anywhere(),
+            ),
+        ));
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    Some(Group::new("Salut del directe", rows).hint(
+        "Mesura el bitrate enviat, els fotogrames perduts, les reconnexions i la CPU del motor. La prova de pujada comprova la clau i l’upload abans d’emetre.",
+    ))
+}
+
 fn key_row(d: &Draft, dest: &Destination, saved: bool) -> El {
     let editor = &d.broadcast;
     if editor.removing {
@@ -367,6 +687,7 @@ fn key_row(d: &Draft, dest: &Destination, saved: bool) -> El {
 
 pub(super) fn groups(s: &App, d: &Draft) -> Vec<Group> {
     let canvas = d.broadcast.canvas;
+    let mut groups = vec![profiles_group()];
     let mut rows = vec![];
     if !d.setup.extra_canvas_ids().is_empty() {
         let canvases = d
@@ -385,7 +706,9 @@ pub(super) fn groups(s: &App, d: &Draft) -> Vec<Group> {
     let Some(stream) = d.setup.stream_of(canvas) else {
         let first = setting("Retransmet a", services());
         rows.push(at("stream/destinations", first));
-        return vec![Group::new("Destins", rows)];
+        groups.push(Group::new("Destins", rows));
+        groups.extend(health_group(s, d));
+        return groups;
     };
     let statuses = statuses(s, canvas);
     let live = statuses.iter().any(StreamStatus::is_active);
@@ -396,6 +719,21 @@ pub(super) fn groups(s: &App, d: &Draft) -> Vec<Group> {
     if destinations.len() < MAX_DESTINATIONS {
         let more = setting("Afegeix un destí", services());
         rows.push(at("stream/destinations", more).lead());
+    }
+    if canvas.is_main()
+        && !live
+        && d
+            .setup
+            .vertical
+            .as_ref()
+            .is_none_or(|vertical| vertical.stream.is_none())
+    {
+        let button = kit::button(
+            "settings/stream/vertical",
+            "Retransmet també en vertical (9:16)",
+            |s| change(s, enable_vertical),
+        );
+        rows.push(at("stream/vertical", setting("Vertical simultani", button)));
     }
     let mut places = Group::new("Destins", rows)
         .hint(format!(
@@ -408,7 +746,9 @@ pub(super) fn groups(s: &App, d: &Draft) -> Vec<Group> {
     if live {
         places = places.hint("Els altres canvis s’apliquen la propera vegada que iniciïs una retransmissió.");
     }
-    let mut groups = vec![places, output(d, stream)];
+    groups.push(places);
+    groups.push(output(d, stream));
+    groups.extend(health_group(s, d));
     if !live {
         let remove = kit::quiet("settings/stream/off", "Elimina la configuració de retransmissió", |s| {
             change(s, |d| {
@@ -419,7 +759,9 @@ pub(super) fn groups(s: &App, d: &Draft) -> Vec<Group> {
             })
         });
         let remove = band().justify_end().child(remove);
-        groups[1].push(at("stream/remove", remove));
+        if let Some(group) = groups.iter_mut().find(|g| g.title == "Sortida") {
+            group.push(at("stream/remove", remove));
+        }
     }
     groups
 }
