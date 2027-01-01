@@ -4,6 +4,15 @@ This page maps each OBS feature (from the public OBS knowledge base, not its sou
 
 The Windows publisher alone does not register a camera.
 
+## Docks and live statistics
+
+| OBS | Litscast | Status |
+|---|---|---|
+| Scenes, Sources, Audio Mixer, Scene Transitions, Controls | same docks under Panells | done |
+| Stats dock | Panells › Estadístiques: live engine, program, recording, stream and replay counters | done |
+| Chat dock | Panells › Xat: Twitch chat, read-only | done (Twitch only) |
+| Custom Browser Docks (name, URL, CSS) | — | Later |
+
 ## Sources
 
 | OBS source | Litscast `kind` | Status / task |

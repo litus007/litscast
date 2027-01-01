@@ -324,6 +324,17 @@ const MENUS: &[Menu] = &[
                 chat_panel::open_settings(s);
             })
             .also(&["chat", "twitch", "panell", "dock"]),
+            switch(
+                "Estadístiques",
+                |s| s.layout.visible[6] ^= true,
+                |s| s.layout.visible[6],
+                [
+                    "Mostra el panell d’estadístiques",
+                    "Oculta el panell d’estadístiques",
+                ],
+                SHOWN,
+            )
+            .also(&["stats", "rendiment", "fps", "lag", "cpu", "disc"]),
         ],
     ),
     (
@@ -357,7 +368,6 @@ const MENUS: &[Menu] = &[
             entry("Diagnòstics…", diagnostics::open).also(&[
                 "recovery",
                 "logs",
-                "stats",
                 "report a problem",
                 "help",
                 "crash",

@@ -1,24 +1,27 @@
-//! The four outside docks remember their widths. The mixer fills the space
-//! left over. A resize only moves a divider until a neighbour hits its minimum.
+//! The outside docks remember their widths. The mixer fills the space left
+//! over. A resize only moves a divider until a neighbour hits its minimum.
 use std::path::{Path, PathBuf};
 
 use rune::{Cursor, El, Phase, el, row};
 use serde_json::{Value, json};
 
 use crate::chat_panel::Prefs as ChatPrefs;
-use crate::{App, chat_panel, controls, kit, mixer, scenes, sources};
+use crate::{App, chat_panel, controls, kit, mixer, scenes, sources, stats};
 
-const DEFAULT: [f32; 6] = [210., 250., 0., 200., 200., 260.];
-const MIN: [f32; 6] = [140., 178., 228., 168., 172., 180.];
-const WIDTHS: [&str; 6] = [
+const DEFAULT: [f32; 7] = [210., 250., 0., 200., 200., 260., 260.];
+const MIN: [f32; 7] = [140., 178., 228., 168., 172., 180., 190.];
+const WIDTHS: [&str; 7] = [
     "scenes_width",
     "sources_width",
     "",
     "transitions_width",
     "controls_width",
     "chat_width",
+    "stats_width",
 ];
-const DOCKS: [&str; 6] = ["scenes", "sources", "mixer", "transitions", "controls", "chat"];
+const DOCKS: [&str; 7] = [
+    "scenes", "sources", "mixer", "transitions", "controls", "chat", "stats",
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PreviewPrefs {
@@ -39,14 +42,14 @@ impl Default for PreviewPrefs {
 
 pub struct Layout {
     pub preview: PreviewPrefs,
-    pub visible: [bool; 6],
+    pub visible: [bool; 7],
     pub locked: bool,
     pub status: bool,
     pub transport: bool,
     pub chat: ChatPrefs,
     pub(super) quit: super::quit::Attempt,
-    widths: [f32; 6],
-    start: [f32; 6],
+    widths: [f32; 7],
+    start: [f32; 7],
     height: f32,
 }
 
@@ -56,7 +59,7 @@ impl Default for Layout {
             preview: PreviewPrefs::default(),
             widths: DEFAULT,
             height: 0.,
-            visible: [true, true, true, true, true, false],
+            visible: [true, true, true, true, true, false, false],
             locked: false,
             start: DEFAULT,
             status: true,
@@ -116,7 +119,7 @@ impl Layout {
                 if let Some(w) = obj[key].as_f64() {
                     l.widths[i] = w.clamp(0., 8192.) as f32;
                 }
-                l.visible[i] = obj[DOCKS[i]].as_bool().unwrap_or(i != 5);
+                l.visible[i] = obj[DOCKS[i]].as_bool().unwrap_or(i < 5);
             }
             if let Some(chat) = obj.get("chat_panel") {
                 l.chat = ChatPrefs::from_value(chat);
@@ -162,12 +165,12 @@ impl Layout {
     pub fn reset_docks(&mut self) {
         self.widths = DEFAULT;
         self.height = 0.;
-        self.visible = [true, true, true, true, true, false];
+        self.visible = [true, true, true, true, true, false, false];
         self.locked = false;
     }
 
-    fn fitted(&self, width: f32, shown: &[usize]) -> [f32; 6] {
-        let mut result = [0.; 6];
+    fn fitted(&self, width: f32, shown: &[usize]) -> [f32; 7] {
+        let mut result = [0.; 7];
         let free = width - (shown.len() - 1) as f32 - shown.iter().map(|&i| MIN[i]).sum::<f32>();
         let slack = |i: usize| (self.widths[i] - MIN[i]).max(0.);
         let fluid = if shown.contains(&2) {
@@ -208,11 +211,12 @@ fn dock(s: &App, index: usize) -> El {
         2 => mixer::dock(s),
         3 => controls::transitions(s),
         4 => controls::dock(s),
-        _ => chat_panel::dock(s),
+        5 => chat_panel::dock(s),
+        _ => stats::dock(s),
     }
 }
 
-fn divider(a: usize, b: usize, x: f32, widths: [f32; 6]) -> El {
+fn divider(a: usize, b: usize, x: f32, widths: [f32; 7]) -> El {
     el().key(format!("split-{a}-{b}"))
         .cursor(Cursor::ResizeColumn)
         .absolute(x - 3., 0.)

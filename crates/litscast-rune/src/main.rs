@@ -34,6 +34,7 @@ mod scenes;
 mod settings;
 mod shows;
 mod sources;
+mod stats;
 #[allow(dead_code, unused_imports)]
 mod update;
 #[cfg(windows)]

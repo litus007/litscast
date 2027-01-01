@@ -53,6 +53,7 @@ pub fn open_panel(s: &mut App, panel: &str) {
             s.layout.visible[5] = true;
             chat_panel::open_settings(s);
         }
+        "stats" | "estadistiques" => s.layout.visible[6] = true,
         _ => {
             if let Some(id) = panel.strip_prefix("properties:") {
                 properties::open(s, id);
