@@ -2247,6 +2247,28 @@ impl<'a, 'v> Importer<'a, 'v> {
         }
     }
 
+    /// Bring an OBS number inside Litscast's range, saying so in the notes.
+    fn fit(&mut self, where_: &str, field: &str, value: f64, min: f64, max: f64) -> f64 {
+        let clamped = value.clamp(min, max);
+        if clamped != value {
+            self.notes.push(format!(
+                "{where_}: {field} {value} is outside {min} to {max}; clamped to {clamped}"
+            ));
+        }
+        clamped
+    }
+
+    fn fit_opt(
+        &mut self,
+        where_: &str,
+        field: &str,
+        value: Option<f64>,
+        min: f64,
+        max: f64,
+    ) -> Option<f64> {
+        value.map(|v| self.fit(where_, field, v, min, max))
+    }
+
     fn unsupported(&mut self, obs: impl Into<String>, kind: &str, reason: impl Into<String>) {
         self.unsupported.push(Unsupported {
             obs: obs.into(),
@@ -3173,16 +3195,46 @@ impl<'a, 'v> Importer<'a, 'v> {
         };
         let kind = match filter.base_kind() {
             "gain_filter" => {
-                set("gain_db", num("db"));
+                set(
+                    "gain_db",
+                    self.fit_opt(where_, "gain", num("db"), -30.0, 30.0),
+                );
                 "gain"
             }
             "invert_polarity_filter" => "invert_polarity",
             "noise_gate_filter" => {
-                set("open_threshold_db", num("open_threshold"));
-                set("close_threshold_db", num("close_threshold"));
-                set("attack_ms", num("attack_time"));
-                set("hold_ms", num("hold_time"));
-                set("release_ms", num("release_time"));
+                let open =
+                    self.fit_opt(where_, "open_threshold", num("open_threshold"), -96.0, 0.0);
+                let mut close = self.fit_opt(
+                    where_,
+                    "close_threshold",
+                    num("close_threshold"),
+                    -96.0,
+                    0.0,
+                );
+                if let (Some(close_value), Some(open_value)) = (close, open)
+                    && close_value > open_value
+                {
+                    self.notes.push(format!(
+                        "{where_}: close_threshold {close_value} is above open_threshold \
+                         {open_value}; lowered to match"
+                    ));
+                    close = Some(open_value);
+                }
+                set("open_threshold_db", open);
+                set("close_threshold_db", close);
+                set(
+                    "attack_ms",
+                    self.fit_opt(where_, "attack_time", num("attack_time"), 1.0, 10_000.0),
+                );
+                set(
+                    "hold_ms",
+                    self.fit_opt(where_, "hold_time", num("hold_time"), 0.0, 10_000.0),
+                );
+                set(
+                    "release_ms",
+                    self.fit_opt(where_, "release_time", num("release_time"), 1.0, 10_000.0),
+                );
                 "noise_gate"
             }
             "noise_suppress_filter" => {
@@ -3194,11 +3246,31 @@ impl<'a, 'v> Importer<'a, 'v> {
                 "noise_suppression"
             }
             kind @ ("compressor_filter" | "expander_filter" | "upward_compressor_filter") => {
-                set("ratio", num("ratio"));
-                set("threshold_db", num("threshold"));
-                set("attack_ms", num("attack_time"));
-                set("release_ms", num("release_time"));
-                set("output_gain_db", num("output_gain"));
+                let (ratio_max, attack_max) = if kind == "compressor_filter" {
+                    (32.0, 500.0)
+                } else {
+                    (20.0, 100.0)
+                };
+                set(
+                    "ratio",
+                    self.fit_opt(where_, "ratio", num("ratio"), 1.0, ratio_max),
+                );
+                set(
+                    "threshold_db",
+                    self.fit_opt(where_, "threshold", num("threshold"), -60.0, 0.0),
+                );
+                set(
+                    "attack_ms",
+                    self.fit_opt(where_, "attack_time", num("attack_time"), 1.0, attack_max),
+                );
+                set(
+                    "release_ms",
+                    self.fit_opt(where_, "release_time", num("release_time"), 1.0, 1000.0),
+                );
+                set(
+                    "output_gain_db",
+                    self.fit_opt(where_, "output_gain", num("output_gain"), -32.0, 32.0),
+                );
                 if kind != "compressor_filter" {
                     let detection = match text(s, "detector").unwrap_or("RMS") {
                         "peak" | "Peak" => "peak",
@@ -3236,14 +3308,29 @@ impl<'a, 'v> Importer<'a, 'v> {
                 }
             }
             "limiter_filter" => {
-                set("threshold_db", num("threshold"));
-                set("release_ms", num("release_time"));
+                set(
+                    "threshold_db",
+                    self.fit_opt(where_, "threshold", num("threshold"), -60.0, 0.0),
+                );
+                set(
+                    "release_ms",
+                    self.fit_opt(where_, "release_time", num("release_time"), 1.0, 1000.0),
+                );
                 "limiter"
             }
             "basic_eq_filter" => {
-                set("low_db", num("low"));
-                set("mid_db", num("mid"));
-                set("high_db", num("high"));
+                set(
+                    "low_db",
+                    self.fit_opt(where_, "low", num("low"), -20.0, 20.0),
+                );
+                set(
+                    "mid_db",
+                    self.fit_opt(where_, "mid", num("mid"), -20.0, 20.0),
+                );
+                set(
+                    "high_db",
+                    self.fit_opt(where_, "high", num("high"), -20.0, 20.0),
+                );
                 "equalizer"
             }
             "vst_filter" => {
@@ -3267,7 +3354,7 @@ impl<'a, 'v> Importer<'a, 'v> {
             }
             .clamp(0.0, 1.0) as f32
         };
-        let float = |key: &str, default: f64| number(s, key).unwrap_or(default) as f32;
+        let float = |key: &str, default: f64| number(s, key).unwrap_or(default);
         let key_type = |s: &Value, default: &str| {
             let custom = obs_color(int(s, "key_color").unwrap_or(0x00FF00), false);
             match text(s, "key_color_type").unwrap_or(default) {
@@ -3279,9 +3366,9 @@ impl<'a, 'v> Importer<'a, 'v> {
             }
         };
         let adjust = KeyAdjust {
-            contrast: float("contrast", 0.0),
-            brightness: float("brightness", 0.0),
-            gamma: float("gamma", 0.0),
+            contrast: self.fit(where_, "contrast", float("contrast", 0.0), -4.0, 4.0) as f32,
+            brightness: self.fit(where_, "brightness", float("brightness", 0.0), -1.0, 1.0) as f32,
+            gamma: self.fit(where_, "gamma", float("gamma", 0.0), -1.0, 1.0) as f32,
         };
         let whole = |key: &str, default: i64| int(s, key).unwrap_or(default).clamp(1, 1000) as u32;
         Ok(match filter.base_kind() {
@@ -3292,11 +3379,15 @@ impl<'a, 'v> Importer<'a, 'v> {
                     int(s, "color").unwrap_or(0xFFFFFF)
                 };
                 FilterKind::ColorCorrection(ColorCorrection {
-                    gamma: float("gamma", 0.0),
-                    contrast: float("contrast", 0.0),
-                    brightness: float("brightness", 0.0),
-                    saturation: float("saturation", 0.0),
-                    hue_shift: float("hue_shift", 0.0),
+                    gamma: self.fit(where_, "gamma", float("gamma", 0.0), -3.0, 3.0) as f32,
+                    contrast: self.fit(where_, "contrast", float("contrast", 0.0), -4.0, 4.0)
+                        as f32,
+                    brightness: self.fit(where_, "brightness", float("brightness", 0.0), -1.0, 1.0)
+                        as f32,
+                    saturation: self.fit(where_, "saturation", float("saturation", 0.0), -1.0, 5.0)
+                        as f32,
+                    hue_shift: self.fit(where_, "hue_shift", float("hue_shift", 0.0), -180.0, 180.0)
+                        as f32,
                     opacity: opacity(),
                     color_multiply: obs_color(multiply, false),
                     color_add: obs_color(int(s, "color_add").unwrap_or(0), false),
@@ -3325,14 +3416,40 @@ impl<'a, 'v> Importer<'a, 'v> {
                     adjust,
                 })
             }
-            "luma_key_filter" => FilterKind::LumaKey(LumaKey {
-                luma_max: float("luma_max", 1.0),
-                luma_max_smooth: float("luma_max_smooth", 0.0),
-                luma_min: float("luma_min", 0.0),
-                luma_min_smooth: float("luma_min_smooth", 0.0),
-            }),
+            "luma_key_filter" => {
+                let luma_max =
+                    self.fit(where_, "luma_max", float("luma_max", 1.0), 0.0, 1.0) as f32;
+                let mut luma_min =
+                    self.fit(where_, "luma_min", float("luma_min", 0.0), 0.0, 1.0) as f32;
+                if luma_min > luma_max {
+                    self.notes.push(format!(
+                        "{where_}: luma_min {luma_min} is above luma_max {luma_max}; \
+                         lowered to match"
+                    ));
+                    luma_min = luma_max;
+                }
+                FilterKind::LumaKey(LumaKey {
+                    luma_max,
+                    luma_max_smooth: self.fit(
+                        where_,
+                        "luma_max_smooth",
+                        float("luma_max_smooth", 0.0),
+                        0.0,
+                        1.0,
+                    ) as f32,
+                    luma_min,
+                    luma_min_smooth: self.fit(
+                        where_,
+                        "luma_min_smooth",
+                        float("luma_min_smooth", 0.0),
+                        0.0,
+                        1.0,
+                    ) as f32,
+                })
+            }
             "crop_filter" => {
-                let edge = |key: &str| int(s, key).unwrap_or(0) as i32;
+                let max = i64::from(crate::MAX_PICTURE_DIMENSION);
+                let edge = |key: &str| int(s, key).unwrap_or(0).clamp(-max, max) as i32;
                 if flag(s, "relative").unwrap_or(true) {
                     FilterKind::CropPad(CropPad {
                         left: edge("left"),
@@ -3346,8 +3463,8 @@ impl<'a, 'v> Importer<'a, 'v> {
                         area: Some(CropArea {
                             x: edge("left"),
                             y: edge("top"),
-                            width: int(s, "cx").unwrap_or(0).max(0) as u32,
-                            height: int(s, "cy").unwrap_or(0).max(0) as u32,
+                            width: int(s, "cx").unwrap_or(0).clamp(0, max) as u32,
+                            height: int(s, "cy").unwrap_or(0).clamp(0, max) as u32,
                         }),
                         ..CropPad::default()
                     })
@@ -3355,10 +3472,25 @@ impl<'a, 'v> Importer<'a, 'v> {
             }
             "scale_filter" => {
                 let resolution = text(s, "resolution").unwrap_or_default();
+                let max = crate::MAX_PICTURE_DIMENSION;
                 let (width, height, aspect) = if let Some((w, h)) = parse_size(resolution) {
-                    (Some(w), Some(h), None)
+                    (Some(w.clamp(1, max)), Some(h.clamp(1, max)), None)
                 } else if resolution.contains(':') {
-                    (None, None, Some(resolution.trim().to_string()))
+                    let aspect = resolution.trim().to_string();
+                    let valid = aspect
+                        .split_once(':')
+                        .and_then(|(w, h)| {
+                            Some((w.trim().parse::<f64>().ok()?, h.trim().parse::<f64>().ok()?))
+                        })
+                        .is_some_and(|(w, h)| {
+                            w > 0.0 && h > 0.0 && (0.01..=100.0).contains(&(w / h))
+                        });
+                    if !valid {
+                        return Err(format!(
+                            "its aspect ratio {aspect:?} is outside 1:100 to 100:1"
+                        ));
+                    }
+                    (None, None, Some(aspect))
                 } else if resolution.to_ascii_lowercase().contains("base")
                     || resolution.to_ascii_lowercase().contains("canvas")
                 {
@@ -3383,21 +3515,34 @@ impl<'a, 'v> Importer<'a, 'v> {
                 })
             }
             "scroll_filter" => {
+                let max = i64::from(crate::MAX_PICTURE_DIMENSION);
                 let limit = |on: &str, size: &str| {
                     int(s, size)
                         .filter(|v| flag(s, on) == Some(true) && *v > 0)
-                        .map(|v| v as u32)
+                        .map(|v| v.clamp(1, max) as u32)
                 };
                 FilterKind::Scroll(Scroll {
-                    horizontal_speed: float("speed_x", 0.0),
-                    vertical_speed: float("speed_y", 0.0),
+                    horizontal_speed: self.fit(
+                        where_,
+                        "speed_x",
+                        float("speed_x", 0.0),
+                        -10_000.0,
+                        10_000.0,
+                    ) as f32,
+                    vertical_speed: self.fit(
+                        where_,
+                        "speed_y",
+                        float("speed_y", 0.0),
+                        -10_000.0,
+                        10_000.0,
+                    ) as f32,
                     width: limit("limit_cx", "cx"),
                     height: limit("limit_cy", "cy"),
                     repeat: flag(s, "loop").unwrap_or(true),
                 })
             }
             "sharpness_filter" => FilterKind::Sharpen(Sharpen {
-                sharpness: float("sharpness", 0.08),
+                sharpness: self.fit(where_, "sharpness", float("sharpness", 0.08), 0.0, 1.0) as f32,
             }),
             "mask_filter" => {
                 let Some(path) = text(s, "image_path").filter(|p| !p.is_empty()) else {
@@ -3435,7 +3580,7 @@ impl<'a, 'v> Importer<'a, 'v> {
                 }
                 FilterKind::ApplyLut(ApplyLut {
                     path: self.path(path),
-                    amount: float("clut_amount", 1.0).clamp(0.0, 1.0),
+                    amount: float("clut_amount", 1.0).clamp(0.0, 1.0) as f32,
                 })
             }
             "gpu_delay" | "async_delay_filter" => {
@@ -3582,7 +3727,13 @@ impl<'a, 'v> Importer<'a, 'v> {
                 // Position is measured along the rotated axis, with half
                 // the picture width at the centre. Litscast's unit length
                 // spans the picture's projection onto that same axis.
-                let angle = float("mask_gradient_rotation").unwrap_or(0.0);
+                let angle = self.fit(
+                    where_,
+                    "angle",
+                    float("mask_gradient_rotation").unwrap_or(0.0) as f64,
+                    -3600.0,
+                    3600.0,
+                ) as f32;
                 let (sin, cos) = angle.to_radians().sin_cos();
                 let offset = float("mask_gradient_position").unwrap_or(w / 2.0) - w / 2.0;
                 let width = float("mask_gradient_width").unwrap_or_else(|| {
@@ -3592,17 +3743,11 @@ impl<'a, 'v> Importer<'a, 'v> {
                     500.0
                 });
                 let length = width / (w * cos.abs() + h * sin.abs());
-                if !(0.001..=10.0).contains(&length) {
-                    self.notes.push(format!(
-                        "{where_}: the gradient width is outside Litscast's range; using the \
-                         nearest length"
-                    ));
-                }
                 return Ok(FilterKind::GradientMask(GradientMask {
-                    x: 0.5 + cos * offset / w,
-                    y: 0.5 + sin * offset / h,
+                    x: self.fit(where_, "x", (0.5 + cos * offset / w) as f64, -10.0, 10.0) as f32,
+                    y: self.fit(where_, "y", (0.5 + sin * offset / h) as f64, -10.0, 10.0) as f32,
                     angle,
-                    length: length.clamp(0.001, 10.0),
+                    length: self.fit(where_, "length", length as f64, 0.001, 10.0) as f32,
                     // From hidden to shown along it.
                     stops: vec![
                         GradientStop {
@@ -3650,9 +3795,27 @@ impl<'a, 'v> Importer<'a, 'v> {
         };
         let mut mask = ShapeMask {
             shape,
-            x: float("shape_center_x").unwrap_or(w / 2.0) / w,
-            y: float("shape_center_y").unwrap_or(h / 2.0) / h,
-            rotation: float("shape_rotation").unwrap_or(0.0),
+            x: self.fit(
+                where_,
+                "x",
+                (float("shape_center_x").unwrap_or(w / 2.0) / w) as f64,
+                -10.0,
+                10.0,
+            ) as f32,
+            y: self.fit(
+                where_,
+                "y",
+                (float("shape_center_y").unwrap_or(h / 2.0) / h) as f64,
+                -10.0,
+                10.0,
+            ) as f32,
+            rotation: self.fit(
+                where_,
+                "rotation",
+                float("shape_rotation").unwrap_or(0.0) as f64,
+                -3600.0,
+                3600.0,
+            ) as f32,
             invert: flag(s, "shape_invert").unwrap_or(false),
             ..ShapeMask::default()
         };
@@ -3681,13 +3844,7 @@ impl<'a, 'v> Importer<'a, 'v> {
             }
             MaskShape::Star => {
                 if let Some(n) = int(s, "shape_star_num_points") {
-                    mask.points = n.clamp(3, 32) as u32;
-                    if !(3..=32).contains(&n) {
-                        self.notes.push(format!(
-                            "{where_}: Litscast stars have 3 to 32 points; using {} instead of {n}",
-                            mask.points
-                        ));
-                    }
+                    mask.points = self.fit(where_, "points", n as f64, 3.0, 32.0) as u32;
                 }
                 if s.get("shape_star_inner_radius").is_some() {
                     self.notes.push(format!(
@@ -3712,32 +3869,28 @@ impl<'a, 'v> Importer<'a, 'v> {
                 // Bound the radius before shifting the centre to match
                 // the largest box a shape mask accepts.
                 let limit = (5.0 * w).min(10.0 * h / (1.0 + bottom));
-                if !(0.0..=limit).contains(&r) {
-                    self.notes.push(format!(
-                        "{where_}: the star radius is outside Litscast's range; using the nearest size"
-                    ));
-                }
-                let r = r.clamp(0.0, limit);
+                let r = self.fit(where_, "radius", r as f64, 0.0, limit as f64) as f32;
                 let shift = r * (1.0 - bottom) / 2.0;
                 let (sin, cos) = mask.rotation.to_radians().sin_cos();
-                mask.x += sin * shift / w;
-                mask.y -= cos * shift / h;
+                mask.x =
+                    self.fit(where_, "x", (mask.x + sin * shift / w) as f64, -10.0, 10.0) as f32;
+                mask.y =
+                    self.fit(where_, "y", (mask.y - cos * shift / h) as f64, -10.0, 10.0) as f32;
                 (2.0 * r, r * (1.0 + bottom))
             }
         };
         mask.width = (bw / w).clamp(0.0, 10.0);
         mask.height = (bh / h).clamp(0.0, 10.0);
+        let radius = |v: Option<f32>| v.unwrap_or(0.0).clamp(0.0, 10_000.0);
         mask.radius = match (shape, int(s, "rectangle_corner_type").unwrap_or(1)) {
             (MaskShape::Rectangle, 2) => Radius::Each([
-                float("rectangle_corner_radius_tl").unwrap_or(0.0),
-                float("rectangle_corner_radius_tr").unwrap_or(0.0),
-                float("rectangle_corner_radius_br").unwrap_or(0.0),
-                float("rectangle_corner_radius_bl").unwrap_or(0.0),
+                radius(float("rectangle_corner_radius_tl")),
+                radius(float("rectangle_corner_radius_tr")),
+                radius(float("rectangle_corner_radius_br")),
+                radius(float("rectangle_corner_radius_bl")),
             ]),
-            (MaskShape::Rectangle, _) => {
-                Radius::All(float("rectangle_corner_radius").unwrap_or(0.0))
-            }
-            (MaskShape::Star, _) => Radius::All(float("star_corner_radius").unwrap_or(0.0)),
+            (MaskShape::Rectangle, _) => Radius::All(radius(float("rectangle_corner_radius"))),
+            (MaskShape::Star, _) => Radius::All(radius(float("star_corner_radius"))),
             _ => Radius::All(0.0),
         };
         mask.feather = match int(s, "shape_feather_type").unwrap_or(1) {
@@ -5517,6 +5670,265 @@ mod tests {
             (12, 9)
         );
         assert!(imported.problems.is_empty(), "{:?}", imported.problems);
+    }
+
+    #[test]
+    fn out_of_range_obs_filter_values_are_clamped_instead_of_blocking_the_import() {
+        let imported = run(collection(json!([
+            { "name": "Mic", "id": "coreaudio_input_capture", "settings": {}, "filters": [
+                { "name": "Expander", "id": "expander_filter",
+                  "settings": { "ratio": 0.2, "threshold": -100, "attack_time": 0.1,
+                                "release_time": 0.1, "output_gain": 99 } },
+                { "name": "Compressor", "id": "compressor_filter",
+                  "settings": { "ratio": 99, "threshold": 10, "attack_time": 0.1,
+                                "release_time": 5000, "output_gain": 99 } },
+                { "name": "Gate", "id": "noise_gate_filter",
+                  "settings": { "close_threshold": -10, "open_threshold": -30,
+                                "attack_time": 0, "hold_time": -5, "release_time": 0 } },
+                { "name": "Limiter", "id": "limiter_filter",
+                  "settings": { "threshold": 5, "release_time": 0 } },
+                { "name": "EQ", "id": "basic_eq_filter",
+                  "settings": { "low": 99, "mid": -99, "high": 99 } },
+                { "name": "Gain", "id": "gain_filter", "settings": { "db": 99 } },
+                { "name": "Upward", "id": "upward_compressor_filter",
+                  "settings": { "ratio": 0.1, "threshold": 100, "attack_time": 999,
+                                "release_time": 99999, "output_gain": -999 } },
+            ] },
+            { "name": "Cam", "id": "image_source", "settings": { "file": "/img/a.png" },
+              "filters": [
+                { "name": "Grade", "id": "color_filter",
+                  "settings": { "gamma": 10, "contrast": -10, "brightness": 5,
+                                "saturation": 99, "hue_shift": 999, "opacity": 99 } },
+                { "name": "Luma", "id": "luma_key_filter",
+                  "settings": { "luma_max": -1, "luma_min": 2, "luma_max_smooth": 5,
+                                "luma_min_smooth": -5 } },
+                { "name": "Sharp", "id": "sharpness_filter", "settings": { "sharpness": 5 } },
+                { "name": "Scroll", "id": "scroll_filter",
+                  "settings": { "speed_x": 99999, "speed_y": -99999, "limit_cx": true,
+                                "cx": 99999999 } },
+                { "name": "Chroma", "id": "chroma_key_filter",
+                  "settings": { "similarity": 0, "smoothness": 99999, "spill": -5,
+                                "opacity": 999, "contrast": 99, "brightness": -99, "gamma": 99 } },
+                { "name": "Color Key", "id": "color_key_filter",
+                  "settings": { "similarity": 99999, "smoothness": -5, "opacity": -5 } },
+                { "name": "Crop", "id": "crop_filter",
+                  "settings": { "relative": false, "left": -99999999, "top": 99999999,
+                                "cx": -5, "cy": 99999999 } },
+                { "name": "Scale", "id": "scale_filter",
+                  "settings": { "resolution": "16384x16384" } },
+                { "name": "Mask", "id": "mask_filter",
+                  "settings": { "image_path": "/img/m.png", "opacity": 999 } },
+                { "name": "Lut", "id": "clut_filter",
+                  "settings": { "image_path": "/img/l.cube", "clut_amount": 99 } },
+                { "name": "Delay", "id": "gpu_delay", "settings": { "delay_ms": 99999 } },
+                { "name": "Star", "id": "advanced_masks_filter",
+                  "settings": { "shape_type": 5, "mask_source_width": 1920,
+                                "mask_source_height": 1080, "shape_center_x": 99999999,
+                                "shape_center_y": 99999999, "shape_rotation": 135,
+                                "shape_star_num_points": 3, "shape_star_outer_radius": 99999999,
+                                "star_corner_radius": 999999, "shape_feather_type": 3,
+                                "shape_feather_amount": 999999 } },
+                { "name": "Gradient", "id": "advanced_masks_filter",
+                  "settings": { "mask_type": 4, "mask_source_width": 1920,
+                                "mask_source_height": 1080, "mask_gradient_width": 99999999,
+                                "mask_gradient_position": 99999999,
+                                "mask_gradient_rotation": 999999 } },
+                { "name": "Star Points", "id": "advanced_masks_filter",
+                  "settings": { "shape_type": 5, "mask_source_width": 1920,
+                                "mask_source_height": 1080, "shape_star_num_points": 99 } },
+            ] },
+        ])));
+        assert!(imported.problems.is_empty(), "{:?}", imported.problems);
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        let mic = imported
+            .setup
+            .sources
+            .iter()
+            .find(|s| s.id == "mic")
+            .expect("the microphone");
+        let AudioFilterKind::Expander(expander) = &mic.audio_filters[0].kind else {
+            panic!("{:?}", mic.audio_filters[0].kind)
+        };
+        assert_eq!(
+            (expander.ratio, expander.threshold_db, expander.attack_ms),
+            (1.0, -60.0, 1.0)
+        );
+        assert_eq!((expander.release_ms, expander.output_gain_db), (1.0, 32.0));
+        let AudioFilterKind::Compressor(compressor) = &mic.audio_filters[1].kind else {
+            panic!("{:?}", mic.audio_filters[1].kind)
+        };
+        assert_eq!(
+            (
+                compressor.ratio,
+                compressor.threshold_db,
+                compressor.attack_ms
+            ),
+            (32.0, 0.0, 1.0)
+        );
+        assert_eq!(
+            (compressor.release_ms, compressor.output_gain_db),
+            (1000.0, 32.0)
+        );
+        let AudioFilterKind::NoiseGate(gate) = &mic.audio_filters[2].kind else {
+            panic!("{:?}", mic.audio_filters[2].kind)
+        };
+        assert_eq!(
+            (
+                gate.open_threshold_db,
+                gate.close_threshold_db,
+                gate.attack_ms,
+                gate.hold_ms,
+                gate.release_ms
+            ),
+            (-30.0, -30.0, 1.0, 0.0, 1.0)
+        );
+        let AudioFilterKind::Limiter(limiter) = &mic.audio_filters[3].kind else {
+            panic!("{:?}", mic.audio_filters[3].kind)
+        };
+        assert_eq!((limiter.threshold_db, limiter.release_ms), (0.0, 1.0));
+        let AudioFilterKind::Equalizer(eq) = &mic.audio_filters[4].kind else {
+            panic!("{:?}", mic.audio_filters[4].kind)
+        };
+        assert_eq!((eq.low_db, eq.mid_db, eq.high_db), (20.0, -20.0, 20.0));
+        let AudioFilterKind::Gain(gain) = &mic.audio_filters[5].kind else {
+            panic!("{:?}", mic.audio_filters[5].kind)
+        };
+        assert_eq!(gain.gain_db, 30.0);
+        let AudioFilterKind::UpwardCompressor(upward) = &mic.audio_filters[6].kind else {
+            panic!("{:?}", mic.audio_filters[6].kind)
+        };
+        assert_eq!(
+            (upward.ratio, upward.threshold_db, upward.attack_ms),
+            (1.0, 0.0, 100.0)
+        );
+        assert_eq!((upward.release_ms, upward.output_gain_db), (1000.0, -32.0));
+        let cam = imported
+            .setup
+            .sources
+            .iter()
+            .find(|s| s.id == "cam")
+            .expect("the camera");
+        let FilterKind::ColorCorrection(grade) = &cam.filters[0].kind else {
+            panic!("{:?}", cam.filters[0].kind)
+        };
+        assert_eq!(
+            (
+                grade.gamma,
+                grade.contrast,
+                grade.brightness,
+                grade.saturation,
+                grade.hue_shift
+            ),
+            (3.0, -4.0, 1.0, 5.0, 180.0)
+        );
+        let FilterKind::LumaKey(luma) = &cam.filters[1].kind else {
+            panic!("{:?}", cam.filters[1].kind)
+        };
+        assert_eq!((luma.luma_max, luma.luma_min), (0.0, 0.0));
+        assert_eq!((luma.luma_max_smooth, luma.luma_min_smooth), (1.0, 0.0));
+        assert_eq!(
+            cam.filters[2].kind,
+            FilterKind::Sharpen(Sharpen { sharpness: 1.0 })
+        );
+        let FilterKind::Scroll(scroll) = &cam.filters[3].kind else {
+            panic!("{:?}", cam.filters[3].kind)
+        };
+        assert_eq!(
+            (scroll.horizontal_speed, scroll.vertical_speed),
+            (10_000.0, -10_000.0)
+        );
+        assert_eq!(scroll.width, Some(crate::MAX_PICTURE_DIMENSION));
+        let FilterKind::ChromaKey(chroma) = &cam.filters[4].kind else {
+            panic!("{:?}", cam.filters[4].kind)
+        };
+        assert_eq!(
+            (
+                chroma.similarity,
+                chroma.smoothness,
+                chroma.spill,
+                chroma.opacity
+            ),
+            (1, 1000, 1, 1.0)
+        );
+        assert_eq!(
+            (
+                chroma.adjust.contrast,
+                chroma.adjust.brightness,
+                chroma.adjust.gamma
+            ),
+            (4.0, -1.0, 1.0)
+        );
+        let FilterKind::ColorKey(color_key) = &cam.filters[5].kind else {
+            panic!("{:?}", cam.filters[5].kind)
+        };
+        assert_eq!(
+            (
+                color_key.similarity,
+                color_key.smoothness,
+                color_key.opacity
+            ),
+            (1000, 1, 0.0)
+        );
+        let FilterKind::CropPad(crop) = &cam.filters[6].kind else {
+            panic!("{:?}", cam.filters[6].kind)
+        };
+        let max = crate::MAX_PICTURE_DIMENSION;
+        assert_eq!(
+            crop.area,
+            Some(CropArea {
+                x: -(max as i32),
+                y: max as i32,
+                width: 0,
+                height: max,
+            })
+        );
+        let FilterKind::Scaling(scale) = &cam.filters[7].kind else {
+            panic!("{:?}", cam.filters[7].kind)
+        };
+        assert_eq!((scale.width, scale.height), (Some(max), Some(max)));
+        let FilterKind::ImageMask(mask) = &cam.filters[8].kind else {
+            panic!("{:?}", cam.filters[8].kind)
+        };
+        assert_eq!(mask.opacity, 1.0);
+        let FilterKind::ApplyLut(lut) = &cam.filters[9].kind else {
+            panic!("{:?}", cam.filters[9].kind)
+        };
+        assert_eq!(lut.amount, 1.0);
+        assert_eq!(
+            cam.filters[10].kind,
+            FilterKind::RenderDelay(RenderDelay { delay_ms: 500 })
+        );
+        let FilterKind::ShapeMask(star) = &cam.filters[11].kind else {
+            panic!("{:?}", cam.filters[11].kind)
+        };
+        assert_eq!((star.x, star.y), (10.0, 10.0));
+        assert!(star.width > 0.0 && star.width <= 10.0);
+        assert!((star.height - 10.0).abs() < 0.001);
+        assert_eq!(star.points, 3);
+        assert_eq!(star.radius, Radius::All(10_000.0));
+        assert_eq!(star.feather, 1000.0);
+        let FilterKind::GradientMask(gradient) = &cam.filters[12].kind else {
+            panic!("{:?}", cam.filters[12].kind)
+        };
+        assert_eq!(gradient.angle, 3600.0);
+        assert_eq!(gradient.length, 10.0);
+        assert_eq!(gradient.x, 10.0);
+        assert!(gradient.y.abs() <= 10.0);
+        let FilterKind::ShapeMask(star_points) = &cam.filters[13].kind else {
+            panic!("{:?}", cam.filters[13].kind)
+        };
+        assert_eq!(star_points.points, 32);
+        assert!(imported.notes.iter().any(|n| n.contains("ratio 0.2")));
+        assert!(
+            imported
+                .notes
+                .iter()
+                .any(|n| n.contains("gradient") || n.contains("length"))
+        );
     }
 
     #[test]
